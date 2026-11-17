@@ -1,0 +1,425 @@
+import type {
+  Activity,
+  Project,
+  ProjectStatus,
+  Task,
+  TaskPriority,
+  TaskStatus,
+  TeamMember,
+} from "@/lib/types";
+
+export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
+  todo: "To do",
+  in_progress: "In progress",
+  in_review: "In review",
+  done: "Done",
+};
+
+export const TASK_STATUS_ORDER: TaskStatus[] = [
+  "todo",
+  "in_progress",
+  "in_review",
+  "done",
+];
+
+export const PROJECT_STATUS_LABELS: Record<ProjectStatus, string> = {
+  active: "Active",
+  planning: "Planning",
+  paused: "Paused",
+  completed: "Completed",
+};
+
+export const PROJECT_STATUS_ORDER: ProjectStatus[] = [
+  "active",
+  "planning",
+  "paused",
+  "completed",
+];
+
+export const PRIORITY_LABELS: Record<TaskPriority, string> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+};
+
+export const TEAM: TeamMember[] = [
+  {
+    id: "tm-maya",
+    name: "Maya Chen",
+    role: "Product lead",
+    email: "maya@northwind.studio",
+    timezone: "America/New_York",
+    initials: "MC",
+    tone: "clay",
+  },
+  {
+    id: "tm-jonas",
+    name: "Jonas Weber",
+    role: "Product designer",
+    email: "jonas@northwind.studio",
+    timezone: "Europe/Berlin",
+    initials: "JW",
+    tone: "azure",
+  },
+  {
+    id: "tm-priya",
+    name: "Priya Nair",
+    role: "Staff engineer",
+    email: "priya@northwind.studio",
+    timezone: "Asia/Kolkata",
+    initials: "PN",
+    tone: "moss",
+  },
+  {
+    id: "tm-theo",
+    name: "Theo Martin",
+    role: "Platform engineer",
+    email: "theo@northwind.studio",
+    timezone: "Europe/Lisbon",
+    initials: "TM",
+    tone: "amber",
+  },
+  {
+    id: "tm-sofia",
+    name: "Sofia Alvarez",
+    role: "Marketing lead",
+    email: "sofia@northwind.studio",
+    timezone: "America/Mexico_City",
+    initials: "SA",
+    tone: "plum",
+  },
+  {
+    id: "tm-ben",
+    name: "Ben Okafor",
+    role: "Customer success",
+    email: "ben@northwind.studio",
+    timezone: "Africa/Lagos",
+    initials: "BO",
+    tone: "slate",
+  },
+];
+
+export const PROJECTS: Project[] = [
+  {
+    id: "p-website",
+    name: "Website refresh",
+    description:
+      "New marketing site with a clearer story, faster pages, and room for launch content.",
+    status: "active",
+    progress: 67,
+    dueDate: "2026-11-28",
+    tone: "clay",
+    memberIds: ["tm-maya", "tm-jonas", "tm-theo"],
+  },
+  {
+    id: "p-onboarding",
+    name: "Mobile onboarding",
+    description:
+      "Rebuild the first-run experience so new teams reach their first project in under five minutes.",
+    status: "active",
+    progress: 40,
+    dueDate: "2026-12-12",
+    tone: "azure",
+    memberIds: ["tm-priya", "tm-jonas", "tm-maya"],
+  },
+  {
+    id: "p-brand",
+    name: "Q4 brand campaign",
+    description:
+      "Launch campaign for the winter release: narrative, photography, and creator partnerships.",
+    status: "planning",
+    progress: 20,
+    dueDate: "2026-12-18",
+    tone: "plum",
+    memberIds: ["tm-sofia", "tm-jonas", "tm-ben"],
+  },
+  {
+    id: "p-portal",
+    name: "Customer portal migration",
+    description:
+      "Move account management into the product and retire the legacy billing portal.",
+    status: "paused",
+    progress: 50,
+    dueDate: "2027-01-15",
+    tone: "moss",
+    memberIds: ["tm-priya", "tm-theo", "tm-ben"],
+  },
+  {
+    id: "p-help",
+    name: "Help center rebuild",
+    description:
+      "A searchable help center with short guides, release notes, and article feedback.",
+    status: "completed",
+    progress: 100,
+    dueDate: "2026-11-07",
+    tone: "slate",
+    memberIds: ["tm-sofia", "tm-maya", "tm-ben"],
+  },
+];
+
+export const INITIAL_TASKS: Task[] = [
+  {
+    id: "t-01",
+    title: "Finalize navigation IA",
+    projectId: "p-website",
+    assigneeId: "tm-jonas",
+    status: "in_progress",
+    priority: "high",
+    dueDate: "2026-11-18",
+  },
+  {
+    id: "t-02",
+    title: "QA dashboard empty states",
+    projectId: "p-website",
+    assigneeId: "tm-theo",
+    status: "in_review",
+    priority: "medium",
+    dueDate: "2026-11-20",
+  },
+  {
+    id: "t-03",
+    title: "Write homepage copy",
+    projectId: "p-website",
+    assigneeId: "tm-maya",
+    status: "done",
+    priority: "medium",
+    dueDate: "2026-11-12",
+  },
+  {
+    id: "t-04",
+    title: "Refresh logo lockups",
+    projectId: "p-website",
+    assigneeId: "tm-jonas",
+    status: "done",
+    priority: "low",
+    dueDate: "2026-11-10",
+  },
+  {
+    id: "t-17",
+    title: "Migrate blog templates",
+    projectId: "p-website",
+    assigneeId: "tm-theo",
+    status: "done",
+    priority: "medium",
+    dueDate: "2026-11-08",
+  },
+  {
+    id: "t-18",
+    title: "Set up analytics events",
+    projectId: "p-website",
+    assigneeId: "tm-priya",
+    status: "done",
+    priority: "low",
+    dueDate: "2026-11-11",
+  },
+  {
+    id: "t-05",
+    title: "Prototype invite flow",
+    projectId: "p-onboarding",
+    assigneeId: "tm-priya",
+    status: "in_progress",
+    priority: "high",
+    dueDate: "2026-11-19",
+  },
+  {
+    id: "t-06",
+    title: "Usability test round two",
+    projectId: "p-onboarding",
+    assigneeId: "tm-maya",
+    status: "done",
+    priority: "medium",
+    dueDate: "2026-11-14",
+  },
+  {
+    id: "t-07",
+    title: "Motion spec for onboarding",
+    projectId: "p-onboarding",
+    assigneeId: "tm-jonas",
+    status: "in_review",
+    priority: "low",
+    dueDate: "2026-11-21",
+  },
+  {
+    id: "t-08",
+    title: "Set up release checklist",
+    projectId: "p-onboarding",
+    assigneeId: "tm-priya",
+    status: "todo",
+    priority: "medium",
+    dueDate: "2026-11-25",
+  },
+  {
+    id: "t-19",
+    title: "Map current onboarding funnel",
+    projectId: "p-onboarding",
+    assigneeId: "tm-maya",
+    status: "done",
+    priority: "medium",
+    dueDate: "2026-11-09",
+  },
+  {
+    id: "t-09",
+    title: "Lock campaign narrative",
+    projectId: "p-brand",
+    assigneeId: "tm-sofia",
+    status: "in_progress",
+    priority: "high",
+    dueDate: "2026-11-17",
+  },
+  {
+    id: "t-10",
+    title: "Book photo studio",
+    projectId: "p-brand",
+    assigneeId: "tm-sofia",
+    status: "todo",
+    priority: "medium",
+    dueDate: "2026-11-20",
+  },
+  {
+    id: "t-11",
+    title: "Shortlist launch creators",
+    projectId: "p-brand",
+    assigneeId: "tm-ben",
+    status: "todo",
+    priority: "low",
+    dueDate: "2026-11-27",
+  },
+  {
+    id: "t-20",
+    title: "Confirm campaign budget",
+    projectId: "p-brand",
+    assigneeId: "tm-sofia",
+    status: "done",
+    priority: "medium",
+    dueDate: "2026-11-12",
+  },
+  {
+    id: "t-21",
+    title: "Draft creator brief",
+    projectId: "p-brand",
+    assigneeId: "tm-maya",
+    status: "in_review",
+    priority: "medium",
+    dueDate: "2026-11-19",
+  },
+  {
+    id: "t-12",
+    title: "Migration rollback plan",
+    projectId: "p-portal",
+    assigneeId: "tm-theo",
+    status: "in_review",
+    priority: "high",
+    dueDate: "2026-11-22",
+  },
+  {
+    id: "t-13",
+    title: "Audit legacy redirects",
+    projectId: "p-portal",
+    assigneeId: "tm-priya",
+    status: "todo",
+    priority: "low",
+    dueDate: "2026-11-26",
+  },
+  {
+    id: "t-22",
+    title: "Inventory legacy billing flows",
+    projectId: "p-portal",
+    assigneeId: "tm-ben",
+    status: "done",
+    priority: "medium",
+    dueDate: "2026-11-06",
+  },
+  {
+    id: "t-23",
+    title: "Confirm data migration scope",
+    projectId: "p-portal",
+    assigneeId: "tm-theo",
+    status: "done",
+    priority: "high",
+    dueDate: "2026-11-10",
+  },
+  {
+    id: "t-14",
+    title: "Draft help center outline",
+    projectId: "p-help",
+    assigneeId: "tm-sofia",
+    status: "done",
+    priority: "medium",
+    dueDate: "2026-11-05",
+  },
+  {
+    id: "t-15",
+    title: "Seed twenty help articles",
+    projectId: "p-help",
+    assigneeId: "tm-ben",
+    status: "done",
+    priority: "medium",
+    dueDate: "2026-11-06",
+  },
+  {
+    id: "t-16",
+    title: "Set up article feedback form",
+    projectId: "p-help",
+    assigneeId: "tm-maya",
+    status: "done",
+    priority: "low",
+    dueDate: "2026-11-05",
+  },
+  {
+    id: "t-24",
+    title: "Publish release notes",
+    projectId: "p-help",
+    assigneeId: "tm-sofia",
+    status: "done",
+    priority: "low",
+    dueDate: "2026-11-07",
+  },
+];
+
+export const ACTIVITIES: Activity[] = [
+  {
+    id: "a-1",
+    memberId: "tm-jonas",
+    action: "moved",
+    target: "Finalize navigation IA",
+    time: "2 hours ago",
+  },
+  {
+    id: "a-2",
+    memberId: "tm-priya",
+    action: "commented on",
+    target: "Prototype invite flow",
+    time: "4 hours ago",
+  },
+  {
+    id: "a-3",
+    memberId: "tm-maya",
+    action: "completed",
+    target: "Write homepage copy",
+    time: "Yesterday",
+  },
+  {
+    id: "a-4",
+    memberId: "tm-sofia",
+    action: "added 3 tasks to",
+    target: "Q4 brand campaign",
+    time: "Yesterday",
+  },
+  {
+    id: "a-5",
+    memberId: "tm-theo",
+    action: "requested review on",
+    target: "Migration rollback plan",
+    time: "2 days ago",
+  },
+];
+
+export function projectProgress(tasks: Task[], projectId: string): number {
+  const projectTasks = tasks.filter((task) => task.projectId === projectId);
+  if (projectTasks.length === 0) {
+    return 0;
+  }
+
+  const complete = projectTasks.filter((task) => task.status === "done").length;
+  return Math.round((complete / projectTasks.length) * 100);
+}

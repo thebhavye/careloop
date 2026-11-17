@@ -1,0 +1,69 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", sans-serif;
+  --font-display: var(--font-instrument-serif), "Iowan Old Style", Georgia,
+    serif;
+
+  --color-paper: #f6f3ec;
+  --color-paper-raised: #fffcf6;
+  --color-ink: #10201a;
+  --color-ink-soft: #43554e;
+  --color-ink-muted: #6c7a75;
+  --color-line: #e5dfd1;
+  --color-line-strong: #d3cab8;
+  --color-accent: #de5a32;
+  --color-accent-strong: #b84522;
+  --color-accent-soft: #fbe8e0;
+  --color-moss: #2f6b52;
+  --color-moss-soft: #e4efe8;
+  --color-azure: #2f5fa8;
+  --color-azure-soft: #e7eef8;
+  --color-amber: #92610f;
+  --color-amber-soft: #f9efd7;
+
+  /* Careloop Admin — cool, restrained product palette. */
+  --color-care-bg: #f3f6fa;
+  --color-care-surface: #ffffff;
+  --color-care-surface-soft: #f8fafc;
+  --color-care-ink: #0d1b2a;
+  --color-care-soft: #3f4d61;
+  --color-care-muted: #6b7a8f;
+  --color-care-line: #e4e9f1;
+  --color-care-line-strong: #cbd4e1;
+  --color-care-brand: #2457d6;
+  --color-care-brand-strong: #1a41a8;
+  --color-care-brand-soft: #e9effc;
+  --color-care-navy: #0b1728;
+  --color-care-navy-soft: #13233a;
+  --color-care-green: #177a4f;
+  --color-care-green-soft: #e6f5ed;
+  --color-care-amber: #8a5a09;
+  --color-care-amber-soft: #fbf1dc;
+  --color-care-red: #b42318;
+  --color-care-red-soft: #fdeceb;
+
+  --shadow-card: 0 1px 2px rgb(16 32 26 / 0.04),
+    0 10px 30px -18px rgb(16 32 26 / 0.28);
+  --shadow-float: 0 30px 80px -40px rgb(16 32 26 / 0.45);
+  --shadow-care-card: 0 1px 2px rgb(13 27 42 / 0.04),
+    0 14px 34px -28px rgb(13 27 42 / 0.4);
+  --shadow-care-float: 0 32px 90px -36px rgb(13 27 42 / 0.55);
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+  }
+
+  ::selection {
+    background-color: var(--color-accent);
+    color: #fff;
+  }
+}

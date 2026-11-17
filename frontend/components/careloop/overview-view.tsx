@@ -1,0 +1,53 @@
+"use client";
+
+import Link from "next/link";
+
+import { ApiDataState } from "@/components/careloop/api-state";
+import { ActivityIcon } from "@/components/careloop/activity-icon";
+import { ArrowRightIcon, ConversationsIcon, CustomersIcon, InboxIcon, MailIcon, TicketsIcon } from "@/components/careloop/icons";
+import { CareBadge, CareButtonLink, CareCard, ConversationStatusBadge, CustomerAvatar, EmptyState, PageHeader, SectionHeading, StatCard, TicketPriorityBadge, TicketStatusBadge } from "@/components/careloop/ui";
+import { useAdminData } from "@/lib/careloop/use-admin-data";
+import { formatDateTime } from "@/lib/careloop/format";
+import { CUSTOMER_STATUS_LABELS, CUSTOMER_STATUS_ORDER, TICKET_PRIORITY_LABELS, TICKET_PRIORITY_ORDER, CONVERSATION_STATUS_LABELS, CONVERSATION_STATUS_ORDER, EMAIL_FLOWS } from "@/lib/careloop/demo-data";
+
+export function OverviewView() {
+  const { data, error, loading, retry } = useAdminData();
+  if (loading || error || !data) return <ApiDataState loading={loading} error={error} retry={retry} />;
+
+  const { customers, conversations, tickets } = data;
+  const customerById = new Map(customers.map((item) => [item.id, item]));
+  const recentConversations = [...conversations].sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 4);
+  const recentTickets = [...tickets].sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 4);
+  const activity = [
+    ...conversations.map((item) => ({ id: `c-${item.id}`, customerId: item.customer_id, kind: "conversation" as const, title: `Conversation #${item.id}`, detail: `Customer #${item.customer_id} · ${item.status}`, customer: customerById.get(item.customer_id), at: item.updated_at })),
+    ...tickets.map((item) => ({ id: `t-${item.id}`, customerId: item.customer_id, kind: "ticket" as const, title: `Ticket #${item.id}`, detail: `Customer #${item.customer_id} · ${item.priority} priority`, customer: customerById.get(item.customer_id), at: item.created_at })),
+  ].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 6);
+  const openTickets = tickets.filter((item) => item.status !== "resolved").length;
+  const countBy = <T extends string>(values: T[], value: T) => values.filter((item) => item === value).length;
+  const liveFlows = EMAIL_FLOWS.filter((flow) => flow.status === "live").length;
+
+  return <div className="space-y-5 sm:space-y-6">
+    <PageHeader eyebrow="Careloop workspace" title="Overview" description="A live snapshot of customers, conversations, and support tickets in the connected Careloop database." meta={<><CareBadge tone="brand" dot>Live API data</CareBadge><span className="text-xs text-care-muted">Counts reflect records returned by the API.</span></>} actions={<><CareButtonLink href="/admin/conversations" variant="secondary" size="md">Open conversations</CareButtonLink><CareButtonLink href="/admin/customers" size="md">View customers</CareButtonLink></>} />
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <StatCard label="Customers" value={String(customers.length)} helper="Total customer records" icon={CustomersIcon} tone="brand" footer={<Link href="/admin/customers" className="text-[0.6875rem] font-medium text-care-brand hover:underline">View directory</Link>}/>
+      <StatCard label="Conversations" value={String(conversations.length)} helper={`${countBy(conversations.map((item) => item.status), "open")} open · ${countBy(conversations.map((item) => item.status), "waiting")} waiting`} icon={ConversationsIcon} tone="green" footer={<Link href="/admin/conversations" className="text-[0.6875rem] font-medium text-care-brand hover:underline">Open inbox</Link>}/>
+      <StatCard label="Open support tickets" value={String(openTickets)} helper={`${tickets.filter((item) => item.priority === "high" || item.priority === "urgent").length} high or urgent`} icon={TicketsIcon} tone="amber" footer={<Link href="/admin/tickets" className="text-[0.6875rem] font-medium text-care-brand hover:underline">Review queue</Link>}/>
+      <StatCard label="Emails sent" value="Not connected" helper="Email automation is not yet connected" icon={MailIcon} tone="neutral" footer={<Link href="/admin/emails" className="text-[0.6875rem] font-medium text-care-brand hover:underline">Email center · {liveFlows} sample flow labels</Link>}/>
+    </div>
+
+    <div className="grid gap-4 xl:grid-cols-3">
+      <CareCard className="min-w-0 overflow-hidden xl:col-span-2"><SectionHeading title="Recent conversations" description="Latest conversation records by update time." action={<Link href="/admin/conversations" className="inline-flex items-center gap-1 text-xs font-medium text-care-brand hover:underline">View all<ArrowRightIcon className="h-3.5 w-3.5"/></Link>}/>{recentConversations.length === 0 ? <EmptyState icon={<ConversationsIcon className="h-4 w-4"/>} title="No conversations yet" description="Conversation records will appear here when available."/> : <ul className="divide-y divide-care-line">{recentConversations.map((item) => { const customer = customerById.get(item.customer_id); return <li key={item.id} className="flex gap-3 px-4 py-3 sm:px-5"><CustomerAvatar id={item.customer_id} name={customer?.name ?? `Customer #${item.customer_id}`} size="sm"/><div className="min-w-0 flex-1"><div className="flex items-baseline justify-between gap-3"><p className="truncate text-sm font-medium text-care-ink">{customer?.name ?? `Customer #${item.customer_id}`} · Conversation #{item.id}</p><time className="shrink-0 text-[0.6875rem] text-care-muted" dateTime={item.updated_at}>{formatDateTime(item.updated_at)}</time></div><div className="mt-1 flex flex-wrap items-center gap-2"><span className="text-xs text-care-muted">Customer ID #{item.customer_id}</span><span className="text-care-line-strong">·</span><span className="text-xs text-care-muted">Updated {formatDateTime(item.updated_at)}</span><ConversationStatusBadge status={item.status}/></div></div></li>; })}</ul>}</CareCard>
+      <CareCard className="min-w-0 overflow-hidden"><SectionHeading title="Recent support tickets" description="Latest ticket records." action={<Link href="/admin/tickets" className="inline-flex items-center gap-1 text-xs font-medium text-care-brand hover:underline">View all<ArrowRightIcon className="h-3.5 w-3.5"/></Link>}/>{recentTickets.length === 0 ? <EmptyState icon={<TicketsIcon className="h-4 w-4"/>} title="No support tickets" description="Ticket records will appear here when available."/> : <ul className="divide-y divide-care-line">{recentTickets.map((item) => <li key={item.id} className="px-4 py-3 sm:px-5"><div className="flex items-center justify-between gap-2"><p className="truncate text-[0.8125rem] font-medium text-care-ink">Ticket #{item.id}</p><time className="shrink-0 text-[0.6875rem] text-care-muted" dateTime={item.created_at}>{formatDateTime(item.created_at)}</time></div><div className="mt-1.5 flex flex-wrap items-center gap-2"><span className="text-[0.6875rem] text-care-muted">Customer #{item.customer_id}</span><TicketStatusBadge status={item.status}/><TicketPriorityBadge priority={item.priority}/></div></li>)}</ul>}</CareCard>
+    </div>
+
+    <div className="grid gap-4 xl:grid-cols-3">
+      <CareCard className="min-w-0 overflow-hidden xl:col-span-2"><SectionHeading title="Customer activity" description="Recent conversation and support ticket updates from the database." action={<CareBadge tone="brand" dot>API records</CareBadge>}/>{activity.length === 0 ? <EmptyState icon={<InboxIcon className="h-4 w-4"/>} title="No customer activity" description="Activity appears when customers have conversations or tickets."/> : <ol className="divide-y divide-care-line">{activity.map((item) => <li key={item.id} className="flex items-start gap-3 px-4 py-3 sm:px-5"><ActivityIcon kind={item.kind} className="mt-0.5"/><div className="min-w-0 flex-1"><p className="truncate text-[0.8125rem] text-care-ink"><span className="font-medium">{item.customer?.name ?? `Customer #${item.customerId}`}</span><span className="text-care-muted"> · {item.title}</span></p><p className="mt-0.5 truncate text-[0.6875rem] text-care-muted">{item.detail}</p></div><time className="shrink-0 pt-0.5 text-[0.6875rem] text-care-muted" dateTime={item.at}>{formatDateTime(item.at)}</time></li>)}</ol>}</CareCard>
+      <div className="min-w-0 space-y-4">
+        <CareCard className="overflow-hidden"><SectionHeading title="Conversation status" description="Counts from all returned conversation records."/><div className="space-y-3 px-4 py-4 sm:px-5">{CONVERSATION_STATUS_ORDER.map((status) => { const count = countBy(conversations.map((item) => item.status), status); const width = conversations.length ? Math.round((count / conversations.length) * 100) : 0; return <div key={status}><div className="flex items-center justify-between gap-3"><span className="text-xs text-care-soft">{CONVERSATION_STATUS_LABELS[status]}</span><span className="text-xs font-medium tabular-nums text-care-ink">{count}</span></div><div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-care-line"><div className="h-full rounded-full bg-care-brand" style={{width: `${width}%`}}/></div></div>; })}</div></CareCard>
+        <CareCard className="overflow-hidden"><SectionHeading title="Ticket priority" description="Current ticket counts by priority."/><div className="divide-y divide-care-line">{TICKET_PRIORITY_ORDER.map((priority) => <div key={priority} className="flex items-center justify-between px-4 py-2.5 sm:px-5"><span className="text-xs text-care-soft">{TICKET_PRIORITY_LABELS[priority]}</span><div className="flex items-center gap-2"><span className="text-xs font-medium tabular-nums text-care-ink">{tickets.filter((item) => item.priority === priority).length}</span><TicketPriorityBadge priority={priority}/></div></div>)}</div></CareCard>
+        <CareCard className="overflow-hidden"><SectionHeading title="Customer lifecycle" description="Counts by customer status."/><div className="divide-y divide-care-line">{CUSTOMER_STATUS_ORDER.map((status) => <div key={status} className="flex items-center justify-between px-4 py-2.5 sm:px-5"><span className="text-xs text-care-soft">{CUSTOMER_STATUS_LABELS[status]}</span><span className="text-xs font-medium tabular-nums text-care-ink">{customers.filter((item) => item.status === status).length}</span></div>)}</div></CareCard>
+      </div>
+    </div>
+    <CareCard className="border-care-brand/15 bg-care-brand-soft/40 p-4"><p className="text-xs font-semibold text-care-ink">Email automation is not connected</p><p className="mt-1 text-xs text-care-muted">Email statistics and delivery activity are not available from the connected backend endpoints. The Email Center contains static preview screens only.</p></CareCard>
+  </div>;
+}
