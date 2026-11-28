@@ -234,7 +234,7 @@ What is left, in the order it would bite:
 
 1. **Local model throughput.** `qwen3:4b` on a laptop handles one request at a
    time. Fix: a hosted model; Claude Haiku 5.5 costs $24 to $47 per 100,000
-   answers at the token budget the code enforces (README, "What one answer costs").
+   answers at the token budget the code enforces (README, "Cost").
 2. **Customer identity is a demo setting.** `/answer` trusts the `customer_id`
    it receives. Fix: take it from the product's signed-in session.
 3. **Untuned relevance threshold.** `0.42` is a starting estimate. Fix: label
