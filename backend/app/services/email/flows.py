@@ -22,6 +22,9 @@ class EmailStep:
     body: tuple[str, ...]
     cta_label: str
     cta_path: str
+    # Transactional emails (account created, cancellation confirmed) still send
+    # after a customer unsubscribes; everything else stops.
+    transactional: bool = False
 
 
 @dataclass(frozen=True)
@@ -74,6 +77,7 @@ FLOWS: tuple[EmailFlow, ...] = (
                 ),
                 cta_label="Create your first project",
                 cta_path="/dashboard/projects",
+                transactional=True,
             ),
             EmailStep(
                 id="welcome-2",
@@ -221,6 +225,7 @@ FLOWS: tuple[EmailFlow, ...] = (
                 ),
                 cta_label="Export a project",
                 cta_path="/dashboard/projects",
+                transactional=True,
             ),
             EmailStep(
                 id="offboarding-2",

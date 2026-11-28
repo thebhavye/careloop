@@ -523,6 +523,10 @@ Escalation rules:
 - A second consecutive failed attempt in the same recent conversation history
   opens a ticket for repeated insufficient knowledge, retrieval failures, or LLM
   failures. History is bounded by `CONVERSATION_HISTORY_LIMIT`.
+- Two clearly negative messages in a row (sentiment at or below −0.5 now and
+  −0.3 before) open a high-priority ticket even without a trigger word. The
+  scorer is a deterministic lexicon with negation and emphasis handling
+  (`backend/app/services/support/signals.py`), not a model.
 - Urgent/security/fraud language raises priority to `urgent`.
 - One unresolved AI escalation ticket is kept open per conversation. The ticket
   stores the escalation reason and a structured handoff brief (see
@@ -555,16 +559,56 @@ curl -X POST http://localhost:8000/api/v1/answer \
   -d '{"question": "How much does the Team plan cost?", "customer_id": 1, "conversation_id": null}'
 ```
 
-### Model cost estimate
+### Models used and why
 
-For GPT-6 Luna at standard rates of `$0.10 / 1M input tokens` and `$0.50 / 1M
-output tokens`, an illustrative 4,000-token prompt plus 300-token answer costs
-about `$0.00055 per response`, or `$0.55 per 1,000 responses`. This assumes one
-completion per answer, no cache discounts, and excludes embedding fees, retries,
-taxes, and provider-specific charges. Actual token usage depends on retrieved
-chunk length and conversation history. Rates and model details should be checked
-against the current [GPT-6 Luna model page](https://developers.openai.com/api/docs/models/gpt-6-luna)
-and [API pricing](https://developers.openai.com/api/docs/pricing).
+| Job | Model | Why |
+| --- | --- | --- |
+| Chat answers | `qwen3:4b` via local Ollama (`gemma3:4b` as an alternative) | Runs on a laptop with no account or API key, so anyone can run the demo for free. It is small enough for one-at-a-time answers grounded in five short excerpts. |
+| Retrieval embeddings | `all-minilm` via local Ollama (384 dimensions) | Native 384-dimension output matches the pgvector column. It is fast on CPU and good enough for short product docs. |
+| Escalation, sentiment, handoff brief | None (deterministic rules) | Escalation must never be talked out of happening, and the brief must exist even when the LLM is down. |
+| Lifecycle emails | None (written templates) | The copy is final and reviewed, so a model would add cost and risk with no benefit. |
+
+The chat client speaks the OpenAI-compatible chat API (`LLM_BASE_URL`,
+`LLM_MODEL`), so production can point at a hosted model without changing the
+workflow.
+
+### What one answer costs
+
+The token budget comes from the code, not a guess:
+
+| Part of the prompt | Size cap in code | Approx. tokens (≈4 chars/token) |
+| --- | --- | --- |
+| System policy | 606 characters | ~150 |
+| Retrieved excerpts | up to 5 × 900 characters plus headers (`KNOWLEDGE_RETRIEVAL_TOP_K`, `KNOWLEDGE_CHUNK_SIZE`) | up to ~1,250 |
+| Conversation memory | 12 messages, at most 6,000 characters total | 0 to ~1,500 |
+| Customer question | at most 4,000 characters (usually ~100) | ~25 |
+| Answer | `max_completion_tokens = 350` | up to 350 |
+
+That gives a **typical** answer of about 1,400 input and 200 output tokens (a
+first or second message), and a **worst case** of about 2,900 input and 350
+output tokens (a long conversation with full excerpts).
+
+Escalations, messages relayed to a human, "I don't know" fallbacks, and the
+handoff brief make **no model call**, so they cost nothing.
+
+| Model | Price per 1M tokens (input / output) | Typical answer | Worst case | 100,000 answers / month |
+| --- | --- | --- | --- | --- |
+| Local `qwen3:4b` (default) | $0 / $0 | $0 | $0 | $0 in tokens; you pay for the machine |
+| Claude Haiku 5.5 (hosted) | $0.10 / $0.50 | $0.00024 | $0.00047 | **$24 to $47** |
+| Claude Sonnet 5.5 (hosted) | $2.00 / $10.00 | $0.0048 | $0.0093 | $480 to $930 |
+
+Prices are Anthropic's first-party API rates as of November 2026
+([pricing](https://www.anthropic.com/pricing)); check the page before relying
+on them. Token counts are estimates from character caps, so measure real usage
+(`usage` in the API response) before budgeting. Claude Haiku 5.5 is the
+recommended hosted choice: the answer is constrained to supplied excerpts, so a
+larger model buys little here. Switching to a Claude model means adding a
+provider in `backend/app/services/support/llm.py` that uses the official
+Anthropic SDK. The rest of the workflow is unchanged.
+
+Embeddings: local `all-minilm` costs $0. Each question embeds one query
+(~25 tokens), and re-indexing the seven docs embeds about 115 chunks, so even a
+hosted embedding model costs a fraction of a cent per thousand questions.
 
 ## Human handoff
 
@@ -710,7 +754,13 @@ cd backend
 
 Event statuses are `logged` (outbox), `sent` (SMTP accepted) and `failed`
 (SMTP rejected or unreachable). A failed email keeps its dedupe key and is not
-retried automatically. Opens, clicks, bounces and unsubscribes are not tracked.
+retried automatically. Unsubscribes are handled (see [Unsubscribe](#unsubscribe));
+opens, clicks and bounces are not tracked.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `EMAIL_UNSUBSCRIBE_SECRET` | dev placeholder | Signs unsubscribe links; set a long random value anywhere shared |
+| `API_PUBLIC_URL` | `http://localhost:8000` | Base for the one-click unsubscribe header |
 
 ### Endpoints
 
@@ -747,28 +797,101 @@ curl http://localhost:8000/api/v1/emails/events
 evaluate triggers as if it were a later date. This is a demo aid for showing the
 day-2, day-5 and 14-day rules without waiting.
 
+### Unsubscribe
+
+- Every non-transactional email (welcome 2 and 3, both nudges, the feature
+  update, offboarding 2) has an unsubscribe link in its footer and RFC 8058
+  `List-Unsubscribe` / `List-Unsubscribe-Post` headers, so Gmail and Apple Mail
+  show their own unsubscribe button.
+- Links are signed with an HMAC of the customer ID (`EMAIL_UNSUBSCRIBE_SECRET`),
+  so a link only unsubscribes the customer it was sent to.
+- `/unsubscribe` asks for one click to confirm (link scanners can't unsubscribe
+  anyone by following the URL) and offers an undo.
+- After an opt-out, non-transactional emails are reported as `suppressed` and
+  not recorded, so they can still go out if the customer resubscribes. The two
+  transactional emails, "workspace ready" and "you're cancelled", still send,
+  and their footer says why.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/emails/unsubscribe \
+  -H "Content-Type: application/json" -d '{"customer_id": 1, "token": "<from the email link>"}'
+```
+
 ### Cost per email
 
-Emails are templates, so there is no model cost per email. The only per-email
-cost is delivery, which is whatever your SMTP provider charges. With the default
-`outbox` transport nothing is sent and the cost is zero.
+Emails are templates, so the model cost per email is **$0**. The only cost is
+delivery:
+
+| Transport | Cost per email | Lifetime cost per customer (max 8 emails) | 100,000 customers |
+| --- | --- | --- | --- |
+| `outbox` (default, logged only) | $0 | $0 | $0 |
+| Amazon SES Essentials | $0.00016 ($0.16 per 1,000) | $0.0013 | ~$128 |
+
+A customer receives at most 8 lifecycle emails: 3 welcome, 2 nudges, 1 feature
+update per campaign, and 2 offboarding. Unsubscribed customers receive only the
+transactional ones (see [Unsubscribe](#unsubscribe)). The SES rate is the
+0–10M emails/month tier as of November 2026
+([pricing](https://aws.amazon.com/ses/pricing/)); any SMTP provider works via
+`EMAIL_TRANSPORT=smtp`.
+
+### Fixed since the first version
+
+| Was a limitation | Now |
+| --- | --- |
+| Escalation by word list only | Adds a sentiment scorer: two clearly negative messages in a row escalate even without a trigger word, and the brief shows the trend |
+| No unsubscribe | Signed unsubscribe links, RFC 8058 one-click headers, a confirm-and-undo page, and suppression of non-transactional email (see [Unsubscribe](#unsubscribe)) |
+| No authentication | Staff endpoints need `CARELOOP_ADMIN_API_KEY`; `/admin` needs a sign-in, and the key is added server-side (see [Admin access](#admin-access)) |
+| Email sweep loaded every customer into memory | Pages through customers by ID in batches of 500, so memory stays flat |
+| Bot kept answering after escalation; agent replies never reached the customer | Full human handoff loop (see [Human handoff](#human-handoff)) |
 
 ### Where this would break first
 
-- **Local model speed.** `qwen3:4b` on a laptop answers one chat at a time. A
-  second simultaneous customer waits; a handful will hit the 120-second timeout.
-- **Escalation by word list.** Frustration and human-request detection are
-  regular expressions. Sarcasm, typos and other languages slip through, and
-  "I'm not angry, just curious" escalates.
-- **Untuned relevance threshold.** `0.42` is a guess. Too high and the bot says
-  "I don't know" to answerable questions; too low and it answers from weak
-  matches.
-- **Email sweep in one process.** The run loads every engaged customer into
-  memory and sends serially. It is fine for thousands of customers, not
-  hundreds of thousands, and a slow SMTP server stalls the whole run.
-- **No unsubscribe or bounce handling.** Required before sending to real
-  customers.
-- **No authentication.** Every endpoint, including the email triggers, is open.
+These are the honest limits of a local demo, in the order they would bite:
+
+1. **Local model throughput.** `qwen3:4b` on a laptop answers one chat at a
+   time. A second customer waits, and a handful at once will hit the 120-second
+   timeout. Fix: a hosted model (Claude Haiku 5.5 costs $24 to $47 per 100,000
+   answers, see [What one answer costs](#what-one-answer-costs)).
+2. **Customer identity is a demo setting.** The chat sends
+   `NEXT_PUBLIC_FLOWBASE_DEMO_CUSTOMER_ID`, and `/answer` trusts the
+   `customer_id` it receives. Fix: take the customer from the product's own
+   signed-in session.
+3. **The relevance threshold is untuned.** `0.42` has not been measured
+   against a labelled question set. Too high and the bot says "I don't know" to
+   answerable questions; too low and it answers from weak matches.
+4. **Rules and sentiment are English-only.** Sarcasm, typos and other languages
+   slip past both the keyword rules and the sentiment lexicon.
+5. **One shared staff password.** There are no per-agent accounts, roles or
+   audit trail, and Basic auth must run behind HTTPS.
+6. **Email delivery is serial within each batch, with no bounce handling.** A
+   slow SMTP server slows the whole run, and bounces and complaints are not
+   processed. Fix: a task queue and the provider's bounce webhooks.
+7. **Polling, not push.** The chat checks for agent replies every 4 seconds
+   while a person owns the conversation. That is fine for about 1,000
+   concurrent handoffs; past that, move to server-sent events.
+
+## Admin access
+
+Customer-facing endpoints are public: `POST /api/v1/answer`,
+`GET /api/v1/conversations/{id}/updates`, the unsubscribe endpoints and
+`/health`. Everything staff use (customers, tickets, conversation lists and
+agent replies, email triggers and previews) requires the
+`X-Careloop-Admin-Key` header when `CARELOOP_ADMIN_API_KEY` is set on the
+backend, and returns `401` without it.
+
+The frontend's `proxy.ts` protects `/admin` with a browser sign-in when
+`CARELOOP_ADMIN_PASSWORD` is set, remembers it in an httpOnly cookie for 12
+hours, and adds the admin key to staff API calls on the server, so the key
+never reaches a browser. Any admin key a browser sends is stripped.
+
+| Where | Variable | Purpose |
+| --- | --- | --- |
+| Backend `.env` | `CARELOOP_ADMIN_API_KEY` | Required on staff endpoints when set |
+| `frontend/.env.local` | `CARELOOP_ADMIN_API_KEY` | The same value, added by the proxy |
+| `frontend/.env.local` | `CARELOOP_ADMIN_USERNAME` / `CARELOOP_ADMIN_PASSWORD` | Staff sign-in for `/admin` (username defaults to `admin`) |
+
+With none of these set (local development), everything stays open and the
+backend logs a warning once.
 
 ## Careloop Admin
 
@@ -806,6 +929,11 @@ Included:
 - Database-aware health check
 - Root README, `.gitignore` and `.env.example`
 
-Intentionally not included yet: real authentication or session handling,
-frontend persistence, general update/delete endpoints, email open/bounce
-tracking and unsubscribe handling, and other business features. The applications are not containerized.
+- Human handoff loop with a structured brief, live agent replies and hand-back
+- Sentiment-based escalation alongside keyword and repeated-failure rules
+- Unsubscribe handling with signed links and one-click headers
+- Staff sign-in for `/admin` and an admin key on staff endpoints
+
+Intentionally not included yet: per-agent accounts and roles, customer sign-in
+for the chat, email open/bounce tracking, general delete endpoints, and
+containers for the two applications.

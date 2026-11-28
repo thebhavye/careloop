@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.pagination import LimitParam, SkipParam
+from app.api.security import AdminOnly
 from app.db.session import get_db
 from app.models import Conversation, Message
 from app.repositories import conversations as conversations_repo
@@ -20,7 +21,7 @@ from app.services.support import handoff as handoff_service
 router = APIRouter(tags=["conversations"])
 
 
-@router.get("", response_model=list[ConversationRead], summary="List conversations")
+@router.get("", response_model=list[ConversationRead], summary="List conversations", dependencies=AdminOnly)
 def list_conversations(
     skip: SkipParam = 0,
     limit: LimitParam = 50,
@@ -34,6 +35,7 @@ def list_conversations(
     "/{conversation_id}",
     response_model=ConversationDetail,
     summary="Get a conversation with customer and messages",
+    dependencies=AdminOnly,
 )
 def get_conversation(
     conversation_id: int,
@@ -54,6 +56,7 @@ def get_conversation(
     response_model=ConversationMessageRead,
     status_code=status.HTTP_201_CREATED,
     summary="Add a message to a conversation",
+    dependencies=AdminOnly,
 )
 def add_conversation_message(
     conversation_id: int,

@@ -102,7 +102,7 @@ any external session store.
 
 ## Escalation rules
 
-Escalation is deterministic regex, not a model judgment call. This was a
+Escalation is deterministic rules (regex plus a lexicon sentiment score), not a model judgment call. This was a
 deliberate choice: a model deciding whether to escalate is slower, costs tokens,
 and can be talked out of it. Regex fires consistently.
 
@@ -110,6 +110,7 @@ and can be talked out of it. Regex fires consistently.
 |---|---|
 | "speak to a human", "real person", "agent", etc. | high |
 | Strong frustration words ("furious", "unacceptable", etc.) | high |
+| Sentiment ≤ −0.5 now and ≤ −0.3 on the previous customer message | high |
 | Urgent/security/fraud language | urgent |
 | Account-specific request + retrieval below threshold | high |
 | Second consecutive failed answer in conversation history | high |
@@ -214,38 +215,38 @@ LangGraph nodes that call Ollama are tested with `unittest.mock.patch` so the
 suite passes offline. The email engine tests use a fixed `now` parameter to
 verify day-2, day-5, and 14-day rules deterministically without sleeping.
 
-**62 tests** cover: knowledge retrieval, support workflow nodes, email engine
-trigger logic and deduplication, conversation/ticket CRUD, and the PATCH ticket
-endpoint including partial updates and 404 handling, and the full human
-handoff loop (escalate, relay, agent joins, poll, resolve, assistant resumes).
+**81 tests** cover: knowledge retrieval, support workflow nodes, email engine
+trigger logic, deduplication and paging, conversation/ticket CRUD, the PATCH
+ticket endpoint, the full human handoff loop (escalate, relay, agent joins,
+poll, resolve, assistant resumes), the sentiment scorer and sentiment
+escalation, unsubscribe links and suppression, and admin-key enforcement on
+every staff endpoint.
 
 ---
 
 ## Where this breaks first
 
+Fixed in this version: sentiment-based escalation, unsubscribe with signed
+links and one-click headers, staff sign-in plus an admin key on staff
+endpoints, a paged email sweep, and the full human handoff loop.
+
+What is left, in the order it would bite:
+
 1. **Local model throughput.** `qwen3:4b` on a laptop handles one request at a
-   time. A second concurrent customer waits; a handful will hit the 120-second
-   timeout. Solution: a GPU server or a cloud provider swap.
-
-2. **Regex escalation.** Sarcasm, typos, and non-English text slip through.
-   "I'm not angry, just curious about cancellation" escalates. Solution: a
-   classifier fine-tuned on support transcripts.
-
-3. **Untuned relevance threshold.** `0.42` is a starting estimate. Too high →
-   the bot says "I don't know" to answerable questions. Too low → it answers
-   from weak matches. Solution: label a question set, plot precision/recall, pick
-   the knee.
-
-4. **Email sweep in one process.** The run loads every engaged customer into
-   memory and sends serially. Fine for thousands, not hundreds of thousands.
-   Solution: cursor-based pagination + a task queue.
-
-5. **No authentication.** Every endpoint is open. The email triggers and the
-   PATCH ticket endpoint are especially exposed. Solution: API keys or OAuth
-   before any public deployment.
-
-6. **No unsubscribe or bounce handling.** Legally required before sending to
-   real customers in most jurisdictions.
+   time. Fix: a hosted model; Claude Haiku 5.5 costs $24 to $47 per 100,000
+   answers at the token budget the code enforces (README, "What one answer costs").
+2. **Customer identity is a demo setting.** `/answer` trusts the `customer_id`
+   it receives. Fix: take it from the product's signed-in session.
+3. **Untuned relevance threshold.** `0.42` is a starting estimate. Fix: label
+   a question set, plot precision and recall, and pick the knee.
+4. **English-only rules.** Sarcasm, typos and other languages slip past the
+   keyword rules and the sentiment lexicon. Fix: a small classifier trained on
+   real transcripts, with the rules kept as a floor.
+5. **One shared staff password**, no per-agent accounts or audit trail. Fix:
+   SSO with per-agent identities.
+6. **Serial delivery, no bounce handling.** Fix: a task queue and provider
+   bounce and complaint webhooks.
+7. **Polling.** Fine for about 1,000 concurrent handoffs; then SSE.
 
 ---
 
@@ -255,8 +256,8 @@ handoff loop (escalate, relay, agent joins, poll, resolve, assistant resumes).
 |---|---|---|
 | Inference | Local Ollama `qwen3:4b` | Any OpenAI-compatible endpoint; swap `LLM_BASE_URL` and `LLM_MODEL` |
 | Embeddings | Local Ollama `all-minilm` | Same swap; reindex after model change |
-| Auth | None | API keys on the backend; NextAuth or Clerk on the frontend |
-| Email | Outbox (logged only) | Set `EMAIL_TRANSPORT=smtp` + provider credentials |
+| Auth | Shared staff sign-in + admin key on staff endpoints | SSO with per-agent accounts; customer identity from the product session |
+| Email | Outbox (logged only), signed unsubscribe, paged sweep | `EMAIL_TRANSPORT=smtp` + provider credentials; bounce webhooks; task queue |
 | Scheduler | Manual CLI | Cron job or cloud scheduler calling `POST /api/v1/emails/run` |
 | Scaling | Single process | Stateless FastAPI → horizontal; Postgres connection pool |
 | Containers | None | Add `Dockerfile` per service; extend `docker-compose.yml` |

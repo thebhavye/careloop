@@ -27,6 +27,10 @@ class Customer(Base):
     last_active_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, index=True
     )
+    # Set when the customer unsubscribes from non-transactional email.
+    email_opt_out_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     conversations: Mapped[list["Conversation"]] = relationship(
         back_populates="customer",

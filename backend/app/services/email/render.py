@@ -7,6 +7,7 @@ from html import escape
 
 from app.config import settings
 from app.services.email.flows import EmailStep
+from app.services.email.preferences import one_click_url, unsubscribe_page_url
 
 # Mirrors the Flowbase palette: warm paper, deep ink green, burnt orange.
 PAPER = "#f6f1e7"
@@ -23,6 +24,9 @@ class RenderedEmail:
     preheader: str
     text: str
     html: str
+    # Set on non-transactional emails sent to a known customer.
+    unsubscribe_url: str | None = None
+    list_unsubscribe_url: str | None = None
 
 
 def first_name(name: str) -> str:
@@ -30,16 +34,37 @@ def first_name(name: str) -> str:
     return parts[0] if parts else "there"
 
 
-def render_step(step: EmailStep, *, customer_name: str) -> RenderedEmail:
+def render_step(step: EmailStep, *, customer_name: str, customer_id: int | None = None) -> RenderedEmail:
     """Fill a step's copy for one customer and return text and HTML parts."""
     values = {"first_name": first_name(customer_name)}
     paragraphs = [paragraph.format(**values) for paragraph in step.body]
     cta_url = f"{settings.app_base_url}{step.cta_path}"
-    footer = (
-        "You are receiving this because you have a Flowbase workspace. "
-        "Reply to this email to reach a person."
+    unsubscribe_url = None
+    list_unsubscribe_url = None
+    if step.transactional:
+        footer = (
+            "This is a service email about your Flowbase account, so it is sent even "
+            "if you have unsubscribed from tips. Reply to this email to reach a person."
+        )
+    else:
+        footer = (
+            "You are receiving this because you have a Flowbase workspace. "
+            "Reply to this email to reach a person."
+        )
+        if customer_id is not None:
+            unsubscribe_url = unsubscribe_page_url(customer_id)
+            list_unsubscribe_url = one_click_url(customer_id)
+    unsubscribe_line = f"Don't want these emails? Unsubscribe: {unsubscribe_url}" if unsubscribe_url else None
+    text = "\n\n".join(
+        [*paragraphs, f"{step.cta_label}: {cta_url}", "— The Flowbase team", footer]
+        + ([unsubscribe_line] if unsubscribe_line else [])
     )
-    text = "\n\n".join([*paragraphs, f"{step.cta_label}: {cta_url}", "— The Flowbase team", footer])
+    unsubscribe_html = (
+        f'<br><a href="{escape(unsubscribe_url, quote=True)}" style="color:{INK_SOFT};">'
+        "Unsubscribe from these emails</a>"
+        if unsubscribe_url
+        else ""
+    )
     body_html = "".join(
         f'<p style="margin:0 0 16px;font:16px/1.6 Inter,Arial,sans-serif;color:{INK};">'
         f"{escape(paragraph)}</p>"
@@ -61,10 +86,17 @@ def render_step(step: EmailStep, *, customer_name: str) -> RenderedEmail:
 <p style="margin:24px 0 8px;"><a href="{escape(cta_url, quote=True)}" style="display:inline-block;background:{ACCENT};color:#ffffff;text-decoration:none;font:600 15px Inter,Arial,sans-serif;padding:12px 20px;border-radius:8px;">{escape(step.cta_label)}</a></p>
 <p style="margin:24px 0 0;font:15px/1.6 Inter,Arial,sans-serif;color:{INK_SOFT};">— The Flowbase team</p>
 </td></tr>
-<tr><td style="padding:16px 4px 0;font:12px/1.5 Inter,Arial,sans-serif;color:{INK_SOFT};">{escape(footer)}</td></tr>
+<tr><td style="padding:16px 4px 0;font:12px/1.5 Inter,Arial,sans-serif;color:{INK_SOFT};">{escape(footer)}{unsubscribe_html}</td></tr>
 </table>
 </td></tr>
 </table>
 </body>
 </html>"""
-    return RenderedEmail(subject=step.subject, preheader=step.preheader, text=text, html=html)
+    return RenderedEmail(
+        subject=step.subject,
+        preheader=step.preheader,
+        text=text,
+        html=html,
+        unsubscribe_url=unsubscribe_url,
+        list_unsubscribe_url=list_unsubscribe_url,
+    )

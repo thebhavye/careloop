@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import Callable, Iterator
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -32,6 +33,9 @@ from app.services.email.transport import deliver
 logger = logging.getLogger(__name__)
 
 ENGAGED_STATUSES = ("trialing", "active")
+# Customers are planned and sent one page at a time, so memory stays flat
+# however many customers there are.
+DEFAULT_BATCH_SIZE = 500
 
 
 @dataclass(frozen=True)
@@ -50,7 +54,7 @@ class EmailOutcome:
     step_id: str
     subject: str
     reason: str
-    status: str  # logged, sent, failed, planned (dry run), or duplicate
+    status: str  # logged, sent, failed, planned (dry run), duplicate, or suppressed
     event_id: int | None = None
 
 
@@ -77,14 +81,13 @@ def _flow(flow_id: str) -> EmailFlow:
     return flow
 
 
-def plan_welcome(db: Session, now: datetime) -> list[PlannedEmail]:
-    flow = _flow("welcome")
+def _welcome_filter(now: datetime) -> tuple:
     cutoff = now - timedelta(days=WELCOME_WINDOW_DAYS)
-    customers = db.scalars(
-        select(Customer).where(
-            Customer.status.in_(ENGAGED_STATUSES), Customer.created_at >= cutoff
-        )
-    )
+    return (Customer.status.in_(ENGAGED_STATUSES), Customer.created_at >= cutoff)
+
+
+def plan_welcome(db: Session, now: datetime, customers: list[Customer]) -> list[PlannedEmail]:
+    flow = _flow("welcome")
     planned = []
     for customer in customers:
         age = now - _aware(customer.created_at)
@@ -102,10 +105,13 @@ def plan_welcome(db: Session, now: datetime) -> list[PlannedEmail]:
     return planned
 
 
-def plan_inactivity(db: Session, now: datetime) -> list[PlannedEmail]:
+def _engaged_filter(now: datetime) -> tuple:
+    return (Customer.status.in_(ENGAGED_STATUSES),)
+
+
+def plan_inactivity(db: Session, now: datetime, customers: list[Customer]) -> list[PlannedEmail]:
     flow = _flow("inactivity_nudge")
     first, second = flow.steps
-    customers = list(db.scalars(select(Customer).where(Customer.status.in_(ENGAGED_STATUSES))))
     quiet = []
     for customer in customers:
         last_seen = _aware(customer.last_active_at or customer.created_at)
@@ -143,10 +149,13 @@ def plan_inactivity(db: Session, now: datetime) -> list[PlannedEmail]:
     return planned
 
 
-def plan_offboarding(db: Session, now: datetime) -> list[PlannedEmail]:
+def _churned_filter(now: datetime) -> tuple:
+    return (Customer.status == "churned",)
+
+
+def plan_offboarding(db: Session, now: datetime, customers: list[Customer]) -> list[PlannedEmail]:
     flow = _flow("offboarding")
     first, second = flow.steps
-    customers = list(db.scalars(select(Customer).where(Customer.status == "churned")))
     first_keys = {customer.id: f"offboarding:{customer.id}:{first.id}" for customer in customers}
     sent_first = _existing(db, list(first_keys.values()))
     planned = []
@@ -168,15 +177,16 @@ def plan_offboarding(db: Session, now: datetime) -> list[PlannedEmail]:
     return planned
 
 
-def plan_feature_update(db: Session, now: datetime, campaign_key: str) -> list[PlannedEmail]:
+def _recently_active_filter(now: datetime) -> tuple:
+    cutoff = now - timedelta(days=FEATURE_UPDATE_ACTIVE_DAYS)
+    return (Customer.status.in_(ENGAGED_STATUSES), Customer.last_active_at >= cutoff)
+
+
+def plan_feature_update(
+    db: Session, now: datetime, customers: list[Customer], campaign_key: str
+) -> list[PlannedEmail]:
     flow = _flow("feature_update")
     step = flow.steps[0]
-    cutoff = now - timedelta(days=FEATURE_UPDATE_ACTIVE_DAYS)
-    customers = db.scalars(
-        select(Customer).where(
-            Customer.status.in_(ENGAGED_STATUSES), Customer.last_active_at >= cutoff
-        )
-    )
     return [
         PlannedEmail(
             customer,
@@ -205,6 +215,10 @@ def _send(
             subject=item.step.subject,
             reason=item.reason,
         )
+        if item.customer.email_opt_out_at is not None and not item.step.transactional:
+            # Not recorded, so the email can still go out if they resubscribe.
+            outcomes.append(EmailOutcome(**base, status="suppressed"))
+            continue
         if dry_run:
             outcomes.append(EmailOutcome(**base, status="planned"))
             continue
@@ -226,7 +240,7 @@ def _send(
             db.rollback()
             outcomes.append(EmailOutcome(**base, status="duplicate"))
             continue
-        rendered = render_step(item.step, customer_name=item.customer.name)
+        rendered = render_step(item.step, customer_name=item.customer.name, customer_id=item.customer.id)
         event.status = deliver(to_email=item.customer.email, rendered=rendered)
         db.commit()
         logger.info(
@@ -237,26 +251,76 @@ def _send(
     return outcomes
 
 
+def _customer_pages(db: Session, conditions: tuple, size: int) -> Iterator[list[Customer]]:
+    """Keyset pagination by ID: stable while emails are sent between pages."""
+    last_id = 0
+    while True:
+        page = list(
+            db.scalars(
+                select(Customer)
+                .where(*conditions, Customer.id > last_id)
+                .order_by(Customer.id)
+                .limit(size)
+            )
+        )
+        if not page:
+            return
+        last_id = page[-1].id
+        yield page
+
+
+def _run_paged(
+    db: Session,
+    planner: Callable[[Session, datetime, list[Customer]], list[PlannedEmail]],
+    conditions: tuple,
+    *,
+    moment: datetime,
+    dry_run: bool,
+    batch_size: int,
+) -> list[EmailOutcome]:
+    outcomes: list[EmailOutcome] = []
+    for page in _customer_pages(db, conditions, batch_size):
+        outcomes.extend(_send(db, planner(db, moment, page), dry_run=dry_run, moment=moment))
+    return outcomes
+
+
 def run_due_emails(
-    db: Session, *, now: datetime | None = None, dry_run: bool = False
+    db: Session,
+    *,
+    now: datetime | None = None,
+    dry_run: bool = False,
+    batch_size: int = DEFAULT_BATCH_SIZE,
 ) -> list[EmailOutcome]:
     """Scheduled sweep: welcome follow-ups, inactivity nudges, offboarding."""
     moment = _now(now)
-    planned = [
-        *plan_welcome(db, moment),
-        *plan_inactivity(db, moment),
-        *plan_offboarding(db, moment),
-    ]
-    return _send(db, planned, dry_run=dry_run, moment=moment)
+    outcomes: list[EmailOutcome] = []
+    for planner, conditions in (
+        (plan_welcome, _welcome_filter(moment)),
+        (plan_inactivity, _engaged_filter(moment)),
+        (plan_offboarding, _churned_filter(moment)),
+    ):
+        outcomes.extend(
+            _run_paged(db, planner, conditions, moment=moment, dry_run=dry_run, batch_size=batch_size)
+        )
+    return outcomes
 
 
 def send_feature_update(
-    db: Session, *, campaign_key: str, now: datetime | None = None, dry_run: bool = False
+    db: Session,
+    *,
+    campaign_key: str,
+    now: datetime | None = None,
+    dry_run: bool = False,
+    batch_size: int = DEFAULT_BATCH_SIZE,
 ) -> list[EmailOutcome]:
     """Manual trigger: one feature announcement per customer per campaign."""
     moment = _now(now)
-    return _send(
-        db, plan_feature_update(db, moment, campaign_key), dry_run=dry_run, moment=moment
+
+    def planner(session: Session, when: datetime, page: list[Customer]) -> list[PlannedEmail]:
+        return plan_feature_update(session, when, page, campaign_key)
+
+    return _run_paged(
+        db, planner, _recently_active_filter(moment), moment=moment, dry_run=dry_run, batch_size=batch_size
     )
 
 

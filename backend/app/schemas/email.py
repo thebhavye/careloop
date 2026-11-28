@@ -36,6 +36,18 @@ class EmailPreview(BaseModel):
     preheader: str
     text: str
     html: str
+    unsubscribe_url: str | None = None
+    list_unsubscribe_url: str | None = None
+
+
+class UnsubscribeRequest(BaseModel):
+    customer_id: int
+    token: str
+
+
+class SubscriptionStatus(BaseModel):
+    customer_id: int
+    subscribed: bool
 
 
 class EmailEventRead(BaseModel):

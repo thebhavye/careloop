@@ -26,6 +26,10 @@ def deliver(*, to_email: str, rendered: RenderedEmail) -> str:
     message["From"] = settings.email_from
     message["To"] = to_email
     message["Subject"] = rendered.subject
+    if rendered.list_unsubscribe_url:
+        # RFC 8058 one-click unsubscribe, shown by Gmail and Apple Mail.
+        message["List-Unsubscribe"] = f"<{rendered.list_unsubscribe_url}>"
+        message["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
     message.set_content(rendered.text)
     message.add_alternative(rendered.html, subtype="html")
     try:

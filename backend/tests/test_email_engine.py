@@ -174,5 +174,14 @@ class EmailEngineTests(unittest.TestCase):
             preview_step("welcome", "missing", None, self.db)
 
 
+    def test_sweep_pages_through_customers_without_missing_or_repeating(self) -> None:
+        quiet = [self.customer(f"Quiet {i}", "active", created=40, active=20) for i in range(7)]
+        outcomes = run_due_emails(self.db, now=NOW, batch_size=2)
+        nudged = sorted(o.customer_id for o in outcomes if o.flow_id == "inactivity_nudge")
+        self.assertEqual(nudged, sorted(c.id for c in quiet))
+        again = run_due_emails(self.db, now=NOW, batch_size=3)
+        self.assertEqual([o for o in again if o.flow_id == "inactivity_nudge"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

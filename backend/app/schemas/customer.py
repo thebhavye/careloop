@@ -16,6 +16,7 @@ class CustomerRead(BaseModel):
     status: str
     created_at: datetime
     last_active_at: datetime | None
+    email_opt_out_at: datetime | None = None
 
 
 CustomerStatus = Literal["trialing", "active", "inactive", "churned"]

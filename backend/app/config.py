@@ -96,6 +96,18 @@ class Settings:
     app_base_url: str = field(
         default_factory=lambda: os.getenv("APP_BASE_URL", "http://localhost:3000").rstrip("/")
     )
+    # Required on staff endpoints when set (see app/api/security.py).
+    careloop_admin_api_key: str | None = field(
+        default_factory=lambda: os.getenv("CARELOOP_ADMIN_API_KEY") or None
+    )
+    # Public URL of this API, used in one-click unsubscribe headers.
+    api_public_url: str = field(
+        default_factory=lambda: os.getenv("API_PUBLIC_URL", "http://localhost:8000").rstrip("/")
+    )
+    # Signs unsubscribe links. Set a long random value in any shared deployment.
+    email_unsubscribe_secret: str = field(
+        default_factory=lambda: os.getenv("EMAIL_UNSUBSCRIBE_SECRET", "dev-only-unsubscribe-secret")
+    )
     smtp_host: str = field(default_factory=lambda: os.getenv("SMTP_HOST", "localhost"))
     smtp_port: int = field(default_factory=lambda: int(os.getenv("SMTP_PORT", "1025")))
     smtp_username: str | None = field(default_factory=lambda: os.getenv("SMTP_USERNAME"))

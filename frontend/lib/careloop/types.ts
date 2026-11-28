@@ -82,7 +82,13 @@ export interface HandoffSummary {
     sources: string[];
   }>;
   unresolved_count: number;
-  mood: { label: "calm" | "frustrated" | "urgent"; signals: string[] };
+  mood: {
+    label: "calm" | "frustrated" | "urgent";
+    signals: string[];
+    /** Oldest to newest customer messages, -1 (very negative) to +1. */
+    sentiment_trend?: number[];
+    sentiment_latest?: "negative" | "neutral" | "positive";
+  };
   next_step: string;
   suggested_opening: string;
   message_count: number;

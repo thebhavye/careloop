@@ -17,7 +17,13 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.models import Conversation, Customer, Message, SupportTicket
-from app.services.support.signals import FRUSTRATION, HUMAN_REQUEST, URGENT_TERMS
+from app.services.support.signals import (
+    FRUSTRATION,
+    HUMAN_REQUEST,
+    URGENT_TERMS,
+    sentiment_label,
+    sentiment_score,
+)
 
 SUMMARY_VERSION = 1
 MAX_ATTEMPTS = 5
@@ -26,6 +32,7 @@ DEFAULT_AGENT_NAME = "A Flowbase teammate"
 REASON_LABELS: dict[str, str] = {
     "explicit_human_request": "Asked for a person",
     "customer_frustration": "Frustrated with the assistant",
+    "negative_sentiment": "Getting more upset with each message",
     "sensitive_request_without_documentation": "Needs an account change the assistant can't make",
     "repeated_unresolved_attempt": "The docs didn't answer this, twice",
     "repeated_provider_failure": "The assistant failed on repeated tries",
@@ -39,6 +46,10 @@ NEXT_STEPS: dict[str, str] = {
     "customer_frustration": (
         "Acknowledge the frustration first, then fix the specific problem. "
         "Don't resend the doc links the assistant already gave."
+    ),
+    "negative_sentiment": (
+        "Their last messages were consistently negative. Open by naming the "
+        "problem in your own words so they know it was heard, then fix it."
     ),
     "sensitive_request_without_documentation": (
         "This needs an account action (billing, cancellation, data or access). "
@@ -108,13 +119,21 @@ def _attempts(history: list[Message]) -> list[dict[str, Any]]:
 def _mood(customer_texts: list[str]) -> dict[str, Any]:
     urgent = sorted({match.lower() for text in customer_texts for match in URGENT_TERMS.findall(text)})
     frustrated = sorted({match.lower() for text in customer_texts for match in FRUSTRATION.findall(text)})
+    trend = [round(sentiment_score(text), 2) for text in customer_texts[-5:]]
+    recent = trend[-2:]
     if urgent:
         label = "urgent"
-    elif frustrated:
+    elif frustrated or (recent and sum(recent) / len(recent) <= -0.4):
         label = "frustrated"
     else:
         label = "calm"
-    return {"label": label, "signals": urgent + frustrated}
+    return {
+        "label": label,
+        "signals": urgent + frustrated,
+        # Oldest to newest, -1 (very negative) to +1 (very positive).
+        "sentiment_trend": trend,
+        "sentiment_latest": sentiment_label(trend[-1]) if trend else "neutral",
+    }
 
 
 _FILLER = re.compile(
@@ -201,6 +220,7 @@ def format_summary_text(summary: dict[str, Any]) -> str:
         f"Customer: {customer['name']} ({customer['status']}) · {customer['email']}",
         f"Why it escalated: {summary['reason_label']} · priority {summary['priority']}",
         f"Mood: {mood['label']}" + (f" ({', '.join(mood['signals'])})" if mood["signals"] else ""),
+        "Sentiment trend: " + " → ".join(f"{v:+.2f}" for v in mood.get("sentiment_trend", [])),
     ]
     if summary["attempts"]:
         lines.append("What the assistant tried:")

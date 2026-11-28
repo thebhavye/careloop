@@ -64,6 +64,7 @@ const statusOptions: Array<{ value: StatusFilter; label: string }> = [
 const ESCALATION_LABELS: Record<string, string> = {
   explicit_human_request: "Customer asked for a human",
   customer_frustration: "Customer frustration detected",
+  negative_sentiment: "Sustained negative sentiment",
   sensitive_request_without_documentation: "Account action required",
   repeated_unresolved_attempt: "Repeated unanswered attempts",
   repeated_provider_failure: "Repeated AI failures",
@@ -97,6 +98,11 @@ function HandoffBrief({
         <CareBadge tone="neutral">
           {summary.customer.name} · {summary.customer.status}
         </CareBadge>
+        {summary.mood.sentiment_trend && summary.mood.sentiment_trend.length > 0 && (
+          <CareBadge tone="neutral">
+            Sentiment {summary.mood.sentiment_trend.map((v) => (v > 0 ? `+${v.toFixed(1)}` : v.toFixed(1))).join(" → ")}
+          </CareBadge>
+        )}
         {summary.unresolved_count > 0 && (
           <CareBadge tone="amber">{summary.unresolved_count} unanswered by AI</CareBadge>
         )}

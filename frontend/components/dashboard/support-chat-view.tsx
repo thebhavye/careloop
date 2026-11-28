@@ -43,6 +43,7 @@ const storageKey = (customerId: number) => `flowbase-support-chat-v1-${customerI
 const escalationReasonLabels: Record<string, string> = {
   explicit_human_request: "You asked for a person, so you'll get one.",
   customer_frustration: "This clearly needs a person, not more bot answers.",
+  negative_sentiment: "This isn't going well, so a person will take over.",
   sensitive_request_without_documentation:
     "Account changes like this need a person on our side.",
   repeated_unresolved_attempt: "Our docs didn't have the answer, so a person will.",

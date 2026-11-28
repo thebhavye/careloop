@@ -19,7 +19,13 @@ from app.services.knowledge.embeddings import EmbeddingProvider
 from app.services.knowledge.retrieval import RetrievedChunk, retrieve
 from app.services.support import handoff as handoff_service
 from app.services.support.llm import ChatCompletionProvider, ChatMessage, get_chat_provider
-from app.services.support.signals import ACCOUNT_ACTION, FRUSTRATION, HUMAN_REQUEST, URGENT_TERMS
+from app.services.support.signals import (
+    ACCOUNT_ACTION,
+    FRUSTRATION,
+    HUMAN_REQUEST,
+    URGENT_TERMS,
+    sentiment_score,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +50,10 @@ ESCALATION_DUPLICATE_ACKNOWLEDGEMENT = (
 FAILURE_STATUSES = {"insufficient_knowledge", "retrieval_unavailable", "llm_unavailable"}
 HISTORY_MESSAGE_CHAR_LIMIT = 1200
 HISTORY_TOTAL_CHAR_LIMIT = 6000
+# Sentiment escalation: current message at or below the first value AND the
+# previous customer message at or below the second.
+NEGATIVE_SENTIMENT_ESCALATE = -0.5
+NEGATIVE_SENTIMENT_PREVIOUS = -0.3
 
 class SupportState(TypedDict, total=False):
     db: Session
@@ -72,6 +82,7 @@ class SupportState(TypedDict, total=False):
     escalation_priority: str | None
     ticket_id: int | None
     active_ticket: SupportTicket | None
+    sentiment: float
     handoff: dict[str, Any] | None
 
 
@@ -139,7 +150,11 @@ def handoff_relay_node(state: SupportState) -> dict[str, Any]:
             role="customer",
             content=state["question"],
             request_key=request_key,
-            metadata_json={"handoff": True, "ticket_id": ticket.id},
+            metadata_json={
+                "handoff": True,
+                "ticket_id": ticket.id,
+                "sentiment": round(sentiment_score(state["question"]), 3),
+            },
         )
     )
     # A customer reply means the ticket is no longer waiting on them.
@@ -192,17 +207,38 @@ def evaluate_relevance_node(state: SupportState) -> dict[str, Any]:
     threshold = settings.answer_relevance_threshold
     grounded_chunks = [chunk for chunk in chunks if chunk.score >= threshold]
     question = state["question"]
+    sentiment = sentiment_score(question)
+    previous = _previous_customer_sentiment(state.get("history", []))
     forced_reason = None
     if HUMAN_REQUEST.search(question):
         forced_reason = "explicit_human_request"
     elif FRUSTRATION.search(question):
         forced_reason = "customer_frustration"
+    elif (
+        sentiment <= NEGATIVE_SENTIMENT_ESCALATE
+        and previous is not None
+        and previous <= NEGATIVE_SENTIMENT_PREVIOUS
+    ):
+        # Two clearly negative messages in a row, even without a trigger word.
+        forced_reason = "negative_sentiment"
     return {
         "relevance_score": score,
         "relevant": bool(grounded_chunks),
         "grounded_chunks": grounded_chunks,
         "force_escalation": forced_reason,
+        "sentiment": sentiment,
     }
+
+
+def _previous_customer_sentiment(history: list[Message]) -> float | None:
+    """Sentiment of the customer's previous message since the last resolved handoff."""
+    for message in reversed(history):
+        metadata = message.metadata_json if isinstance(message.metadata_json, dict) else {}
+        if message.role == "system" and metadata.get("event") == "handoff_resolved":
+            return None
+        if message.role == "customer":
+            return sentiment_score(message.content)
+    return None
 
 
 def route_relevance(state: SupportState) -> str:
@@ -409,6 +445,7 @@ def _persist_conversation_node(state: SupportState) -> dict[str, Any]:
         role="customer",
         content=state["question"],
         request_key=request_key,
+        metadata_json={"sentiment": round(state.get("sentiment", 0.0), 3)},
     )
     assistant_message = Message(
         conversation_id=conversation.id,
