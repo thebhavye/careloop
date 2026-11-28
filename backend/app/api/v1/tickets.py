@@ -9,6 +9,7 @@ from app.models import SupportTicket
 from app.repositories import conversations as conversations_repo
 from app.repositories import customers as customers_repo
 from app.repositories import support_tickets as tickets_repo
+from app.services.support import handoff as handoff_service
 from app.schemas.support_ticket import (
     SupportTicketCreate,
     SupportTicketDetail,
@@ -99,13 +100,19 @@ def update_support_ticket(
     payload: SupportTicketUpdate,
     db: Session = Depends(get_db),
 ) -> SupportTicket:
-    """Change the status or priority of an existing ticket."""
+    """Change the status or priority of an existing ticket.
+
+    Resolving an escalation posts a system message to the customer's chat so they
+    know the person has stepped away and the assistant is back.
+    """
     ticket = tickets_repo.get_support_ticket(db, ticket_id)
     if ticket is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Support ticket not found",
         )
+    if payload.status == "resolved" and ticket.status != "resolved":
+        handoff_service.announce_resolution(db, ticket)
     return tickets_repo.update_support_ticket(
         db,
         ticket,

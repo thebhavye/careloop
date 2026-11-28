@@ -243,9 +243,12 @@ class SupportWorkflowTests(unittest.TestCase):
         third = self.run_answer("Does Flowbase support lunar workspaces?", conversation_id=self.conversation.id, retriever=empty_retriever)
         self.assertFalse(first["escalate"])
         self.assertEqual(second["escalation_reason"], "repeated_unresolved_attempt")
-        self.assertTrue(third["escalate"])
+        self.assertEqual(second["answer"], ESCALATION_ACKNOWLEDGEMENT)
+        # Once a person owns the conversation, further messages are relayed to them.
+        self.assertIsNone(third["answer"])
+        self.assertFalse(third["escalate"])
+        self.assertTrue(third["handoff"]["active"])
         self.assertEqual(self.db.scalar(select(func.count()).select_from(SupportTicket).where(SupportTicket.conversation_id == self.conversation.id)), 1)
-        self.assertEqual(third["answer"], "This conversation already has an open support ticket for a teammate to review.")
 
     def test_sensitive_request_with_insufficient_docs_escalates(self):
         result = self.run_answer("Please cancel my subscription now.", retriever=empty_retriever)

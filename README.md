@@ -324,7 +324,9 @@ The Flowbase customer chat is available at `/dashboard/support`. It uses the
 existing `POST /api/v1/answer` endpoint through that same proxy. Because the
 Flowbase demo has no authenticated customer identity, configure
 `NEXT_PUBLIC_FLOWBASE_DEMO_CUSTOMER_ID` in `frontend/.env.local` to an existing
-Careloop customer ID (the example defaults to `1`). The chat retains its
+Careloop customer ID (the example defaults to `1`). Set
+`NEXT_PUBLIC_SUPPORT_AGENT_NAME` to the name customers see when an agent replies
+from Careloop Admin (defaults to `Sam`). The chat retains its
 conversation and pending idempotency key in local browser storage for continuity
 and safe retries.
 
@@ -483,9 +485,14 @@ Example response:
     {"document": "pricing.md", "section": "Plan comparison"}
   ],
   "escalate": false,
-  "escalation_reason": null
+  "escalation_reason": null,
+  "handoff": null
 }
 ```
+
+While a person owns the conversation (an escalation ticket is open), `answer`
+is `null`: the message is relayed to the human and no AI answer is generated.
+`handoff` then carries the ticket state; see [Human handoff](#human-handoff).
 
 The relevance score is computed by the retrieval service as `0.4 × cosine
 similarity + 0.6 × lexical query-term coverage`; only chunks scoring at least
@@ -518,7 +525,10 @@ Escalation rules:
   failures. History is bounded by `CONVERSATION_HISTORY_LIMIT`.
 - Urgent/security/fraud language raises priority to `urgent`.
 - One unresolved AI escalation ticket is kept open per conversation. The ticket
-  stores the escalation reason and a concise deterministic excerpt summary.
+  stores the escalation reason and a structured handoff brief (see
+  [Human handoff](#human-handoff)).
+- Failed answers are counted only since the last resolved handoff, so a chat a
+  person handed back does not re-escalate on old failures.
 
 Two additive migrations add nullable message idempotency/response metadata and
 nullable escalation reason/summary ticket fields, plus a partial unique index
@@ -533,7 +543,8 @@ The `0.42` threshold has not been tuned against a labeled question set, so
 treat it as a starting point. Prompt grounding and citations reduce unsupported
 claims but do not guarantee that a generative model cannot hallucinate. The
 customer chat UI is at `/dashboard/support` and escalation tickets appear in
-`/admin/tickets`; there is no live-agent chat takeover.
+`/admin/tickets`, where an agent can take over the same chat live (see
+[Human handoff](#human-handoff)).
 
 Example request with curl:
 
@@ -554,6 +565,90 @@ taxes, and provider-specific charges. Actual token usage depends on retrieved
 chunk length and conversation history. Rates and model details should be checked
 against the current [GPT-6 Luna model page](https://developers.openai.com/api/docs/models/gpt-6-luna)
 and [API pricing](https://developers.openai.com/api/docs/pricing).
+
+## Human handoff
+
+Escalation is only half of a handoff. The other half is the person actually
+showing up in the same chat, already knowing the story. Careloop closes that
+loop end to end.
+
+### What the customer sees
+
+| State | Chat behaviour |
+| --- | --- |
+| Assistant | Grounded answers with sources. |
+| Escalated, waiting | The assistant says it has passed the whole conversation to a person. A banner reads "You're next in line for a person… no need to repeat anything." Anything the customer types is **relayed to the human, not answered by the bot** (`answer: null`), and marked "Sent to the Flowbase team". |
+| Agent joined | A system line ("Sam from the Flowbase team joined the chat. They've read everything above.") followed by the agent's replies in their own colour, with their name. The header switches to "You're chatting with Sam". |
+| Resolved | A system line says Sam marked it resolved and the assistant is back. The next question goes to the assistant again, and failures from before the handoff no longer count toward re-escalation. |
+
+The chat polls `GET /api/v1/conversations/{id}/updates` every 4 seconds while a
+person owns the conversation, and once on page load so replies that arrived
+while the tab was closed still appear.
+
+### What the agent sees
+
+`/admin/tickets` opens a **handoff brief** above the live transcript (which
+refreshes every 4 seconds while the ticket is open):
+
+- **Headline**: the escalation reason plus the latest message that actually
+  describes the problem, so "this is ridiculous, get me a person" is skipped in
+  favour of "I was charged twice".
+- **Mood**: `calm`, `frustrated` or `urgent`, with the words that triggered it.
+- **What they need**, **what the AI already tried** (each question with its
+  outcome and the docs it cited), and the **latest message**.
+- **Suggested next step**, specific to the escalation reason.
+- **Suggested opening line**, which a button drops into the reply box, for
+  example "Hi Priya, I'm picking this up from our assistant. I've read the
+  whole conversation, so there's no need to repeat anything."
+
+The brief is built deterministically from stored messages
+(`backend/app/services/support/handoff.py`), so it is always there, costs no
+tokens, and cannot leave something out because a model was talked out of it.
+It is stored as JSON in `support_tickets.handoff_summary`; a plain-text version
+stays in `conversation_summary` for older clients.
+
+The agent's first reply moves the ticket from `open` to `in_progress`. A
+customer reply moves a `waiting` ticket back to `in_progress`. Resolving posts
+the closing system message exactly once.
+
+### Endpoints
+
+```bash
+# Agent reply (author_name is what the customer sees)
+curl -X POST http://localhost:8000/api/v1/conversations/12/messages \
+  -H "Content-Type: application/json" \
+  -d '{"role": "agent", "content": "Hi Priya, refunding the duplicate charge now.", "author_name": "Sam"}'
+
+# Customer chat polling: agent/system messages after a cursor, plus handoff state
+curl "http://localhost:8000/api/v1/conversations/12/updates?customer_id=1&after_id=0"
+
+# Hand the chat back to the assistant
+curl -X PATCH http://localhost:8000/api/v1/tickets/7 \
+  -H "Content-Type: application/json" -d '{"status": "resolved"}'
+```
+
+`/updates` returns `404` when `customer_id` does not own the conversation, so
+IDs cannot be probed. This is a demo-level check, not authentication.
+
+```json
+{
+  "conversation_id": 12,
+  "messages": [
+    {"id": 76, "conversation_id": 12, "role": "system", "content": "Sam from the Flowbase team joined the chat. They've read everything above.", "created_at": "2026-11-28T16:34:34Z", "author_name": null},
+    {"id": 77, "conversation_id": 12, "role": "agent", "content": "Hi Priya, refunding the duplicate charge now.", "created_at": "2026-11-28T16:34:34Z", "author_name": "Sam"}
+  ],
+  "handoff": {"ticket_id": 7, "status": "in_progress", "active": true, "agent_joined": true, "agent_name": "Sam"}
+}
+```
+
+### Demo script
+
+1. In `/dashboard/support`, ask a pricing question (the assistant answers with sources).
+2. Type "This is ridiculous, I was charged twice. I want to talk to a person."
+3. Keep typing ("invoice 1042"); note the bot stays quiet and the message is marked sent to the team.
+4. In `/admin/tickets`, open the ticket: read the brief, click **Use as opening**, send.
+5. Back in the chat, Sam joins and replies within a few seconds.
+6. Mark the ticket resolved; the chat announces it and the assistant answers the next question.
 
 ## Lifecycle email engine
 
@@ -687,9 +782,9 @@ Careloop Admin is the separate frontend experience under `/admin`:
 - `/admin/settings` — local settings preview and integration placeholders
 
 Customers, conversations, tickets and overview data load from the list APIs.
-The conversation detail and message endpoints are available in the backend, but
-the current Admin UI does not yet consume them. Ticket detail data is available;
-ticket descriptions/timelines are not represented by the current backend APIs.
+The ticket drawer loads the handoff brief and the live conversation transcript,
+and agents reply from it. Ticket descriptions and timelines are not represented
+by the current backend APIs.
 
 ## Scope
 

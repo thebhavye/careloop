@@ -37,6 +37,7 @@ import {
 import type {
   ConversationDetail,
   ConversationMessage,
+  HandoffSummary,
   SupportTicket,
   TicketPriority,
   TicketStatus,
@@ -62,17 +63,104 @@ const statusOptions: Array<{ value: StatusFilter; label: string }> = [
 
 const ESCALATION_LABELS: Record<string, string> = {
   explicit_human_request: "Customer asked for a human",
+  customer_frustration: "Customer frustration detected",
+  sensitive_request_without_documentation: "Account action required",
   repeated_unresolved_attempt: "Repeated unanswered attempts",
   repeated_provider_failure: "Repeated AI failures",
-  frustrated_customer: "Customer frustration detected",
-  urgent_issue: "Urgent issue flagged",
-  account_action: "Account action required",
 };
 
-function roleBadge(role: string) {
+/** Name shown to the customer when this agent replies. */
+const AGENT_NAME = process.env.NEXT_PUBLIC_SUPPORT_AGENT_NAME?.trim() || "Sam";
+const TRANSCRIPT_POLL_MS = 4000;
+
+const MOOD_TONES = { calm: "green", frustrated: "amber", urgent: "red" } as const;
+
+function HandoffBrief({
+  summary,
+  onUseOpening,
+}: {
+  summary: HandoffSummary;
+  onUseOpening: (text: string) => void;
+}) {
+  return (
+    <CareCard className="p-4">
+      <SectionHeading
+        title="Handoff brief"
+        description="Built from the conversation when it escalated. Read this, then reply without asking the customer to repeat anything."
+      />
+      <p className="mt-3 text-sm font-semibold leading-snug text-care-ink">{summary.headline}</p>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <CareBadge tone={MOOD_TONES[summary.mood.label] ?? "neutral"} dot>
+          Mood: {summary.mood.label}
+          {summary.mood.signals.length > 0 ? ` · ${summary.mood.signals.join(", ")}` : ""}
+        </CareBadge>
+        <CareBadge tone="neutral">
+          {summary.customer.name} · {summary.customer.status}
+        </CareBadge>
+        {summary.unresolved_count > 0 && (
+          <CareBadge tone="amber">{summary.unresolved_count} unanswered by AI</CareBadge>
+        )}
+      </div>
+
+      <dl className="mt-4 space-y-3 border-t border-care-line pt-3 text-[0.8125rem]">
+        <div>
+          <dt className="text-[0.6875rem] font-medium uppercase tracking-wide text-care-muted">What they need</dt>
+          <dd className="mt-1 leading-relaxed text-care-soft">“{summary.topic}”</dd>
+        </div>
+        <div>
+          <dt className="text-[0.6875rem] font-medium uppercase tracking-wide text-care-muted">What the AI already tried</dt>
+          <dd className="mt-1">
+            {summary.attempts.length === 0 ? (
+              <span className="text-care-soft">Nothing. It escalated on the first message.</span>
+            ) : (
+              <ol className="space-y-1.5">
+                {summary.attempts.map((attempt, index) => (
+                  <li key={index} className="leading-relaxed text-care-soft">
+                    <span className="text-care-muted">{index + 1}.</span> “{attempt.question}”{" "}
+                    <span
+                      className={
+                        attempt.outcome === "success" ? "text-care-green" : "text-care-amber"
+                      }
+                    >
+                      → {attempt.outcome_label}
+                    </span>
+                    {attempt.sources.length > 0 && (
+                      <span className="text-care-muted"> ({attempt.sources.join(", ")})</span>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            )}
+          </dd>
+        </div>
+        {summary.latest_message !== summary.topic && (
+          <div>
+            <dt className="text-[0.6875rem] font-medium uppercase tracking-wide text-care-muted">Latest message</dt>
+            <dd className="mt-1 leading-relaxed text-care-soft">“{summary.latest_message}”</dd>
+          </div>
+        )}
+        <div className="rounded-lg bg-care-brand-soft px-3 py-2.5">
+          <dt className="text-[0.6875rem] font-medium uppercase tracking-wide text-care-brand">Suggested next step</dt>
+          <dd className="mt-1 leading-relaxed text-care-ink">{summary.next_step}</dd>
+        </div>
+      </dl>
+
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-care-line px-3 py-2.5">
+        <p className="min-w-0 flex-1 text-[0.75rem] italic leading-relaxed text-care-soft">
+          “{summary.suggested_opening}”
+        </p>
+        <CareButton size="sm" variant="secondary" onClick={() => onUseOpening(summary.suggested_opening)}>
+          Use as opening
+        </CareButton>
+      </div>
+    </CareCard>
+  );
+}
+
+function roleBadge(role: string, authorName?: string | null) {
   if (role === "customer") return "Customer";
   if (role === "assistant") return "AI";
-  if (role === "agent") return "Agent";
+  if (role === "agent") return authorName ? `Agent · ${authorName}` : "Agent";
   return role;
 }
 
@@ -102,26 +190,43 @@ function TicketDrawerContent({
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [statusChanging, setStatusChanging] = useState(false);
-  const transcriptEndRef = useRef<HTMLDivElement>(null);
+  const transcriptBoxRef = useRef<HTMLDivElement>(null);
+  const ticketOpen = ticket.status !== "resolved";
 
   useEffect(() => {
     if (!ticket.conversation_id) return;
+    const conversationId = ticket.conversation_id;
     let cancelled = false;
-    setConvLoading(true);
-    setConvError(null);
-    careloopApi
-      .getConversationDetail(ticket.conversation_id)
-      .then((detail) => { if (!cancelled) setConvDetail(detail); })
-      .catch((err: unknown) => {
-        if (!cancelled)
+    let timer: number | undefined;
+    const load = async (first: boolean) => {
+      if (first) {
+        setConvLoading(true);
+        setConvError(null);
+      }
+      try {
+        const detail = await careloopApi.getConversationDetail(conversationId);
+        if (!cancelled) setConvDetail(detail);
+      } catch (err: unknown) {
+        if (!cancelled && first)
           setConvError(err instanceof Error ? err.message : "Failed to load conversation");
-      })
-      .finally(() => { if (!cancelled) setConvLoading(false); });
-    return () => { cancelled = true; };
-  }, [ticket.conversation_id]);
+      } finally {
+        if (!cancelled && first) setConvLoading(false);
+      }
+      // Keep the transcript live while the customer may still be typing.
+      if (!cancelled && ticketOpen) timer = window.setTimeout(() => void load(false), TRANSCRIPT_POLL_MS);
+    };
+    void load(true);
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [ticket.conversation_id, ticketOpen]);
 
+  // Scroll only the transcript box: scrollIntoView would also scroll the drawer
+  // and push the handoff brief out of view.
   useEffect(() => {
-    transcriptEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const box = transcriptBoxRef.current;
+    if (box) box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
   }, [convDetail?.messages.length]);
 
   const handleSend = useCallback(async () => {
@@ -130,17 +235,22 @@ function TicketDrawerContent({
     setSending(true);
     setSendError(null);
     try {
-      const msg = await careloopApi.addMessage(ticket.conversation_id, "agent", text);
-      setConvDetail((prev) =>
-        prev ? { ...prev, messages: [...prev.messages, msg as ConversationMessage] } : prev,
-      );
+      const msg = await careloopApi.addMessage(ticket.conversation_id, "agent", text, undefined, AGENT_NAME);
       setReplyText("");
+      // The first reply also posts a "joined" notice and claims the ticket server-side.
+      const detail = await careloopApi
+        .getConversationDetail(ticket.conversation_id)
+        .catch(() => null);
+      setConvDetail((prev) =>
+        detail ?? (prev ? { ...prev, messages: [...prev.messages, msg as ConversationMessage] } : prev),
+      );
+      if (ticket.status === "open") await onStatusChange(ticket.id, "in_progress");
     } catch (err: unknown) {
       setSendError(err instanceof Error ? err.message : "Failed to send message");
     } finally {
       setSending(false);
     }
-  }, [replyText, ticket.conversation_id]);
+  }, [replyText, ticket.conversation_id, ticket.id, ticket.status, onStatusChange]);
 
   const handleStatusChange = useCallback(
     async (next: TicketStatus) => {
@@ -214,14 +324,16 @@ function TicketDrawerContent({
         </div>
       </CareCard>
 
-      {/* ── AI summary ───────────────────────────────────────────── */}
-      {ticket.conversation_summary && (
+      {/* ── Handoff brief ────────────────────────────────────────── */}
+      {ticket.handoff_summary ? (
+        <HandoffBrief summary={ticket.handoff_summary} onUseOpening={setReplyText} />
+      ) : ticket.conversation_summary && (
         <CareCard className="p-4">
           <SectionHeading
             title="AI summary"
             description="Auto-generated by the support workflow when this ticket was raised."
           />
-          <p className="mt-3 text-[0.8125rem] leading-relaxed text-care-soft">
+          <p className="mt-3 whitespace-pre-wrap text-[0.8125rem] leading-relaxed text-care-soft">
             {ticket.conversation_summary}
           </p>
         </CareCard>
@@ -258,8 +370,12 @@ function TicketDrawerContent({
             className="py-8"
           />
         ) : (
-          <div className="max-h-72 overflow-y-auto px-4 py-3 space-y-3">
-            {convDetail.messages.map((msg) => (
+          <div ref={transcriptBoxRef} className="max-h-72 overflow-y-auto px-4 py-3 space-y-3">
+            {convDetail.messages.map((msg) => msg.role === "system" ? (
+              <p key={msg.id} className="text-center text-[0.6875rem] text-care-muted">
+                {msg.content}
+              </p>
+            ) : (
               <div
                 key={msg.id}
                 className={`flex gap-2.5 ${msg.role === "customer" ? "flex-row" : "flex-row-reverse"}`}
@@ -284,12 +400,11 @@ function TicketDrawerContent({
                 >
                   <p className="whitespace-pre-wrap">{msg.content}</p>
                   <p className="mt-1 text-[0.6rem] opacity-60">
-                    {roleBadge(msg.role)} · {formatDateTime(msg.created_at)}
+                    {roleBadge(msg.role, msg.author_name)} · {formatDateTime(msg.created_at)}
                   </p>
                 </div>
               </div>
             ))}
-            <div ref={transcriptEndRef} />
           </div>
         )}
 
@@ -309,7 +424,7 @@ function TicketDrawerContent({
                     void handleSend();
                   }
                 }}
-                placeholder="Reply as agent… (Enter to send, Shift+Enter for newline)"
+                placeholder={`Reply as ${AGENT_NAME}… (Enter to send, Shift+Enter for newline)`}
                 rows={2}
                 className="flex-1 resize-none rounded-lg border border-care-line bg-care-surface px-3 py-2 text-[0.8125rem] text-care-ink placeholder:text-care-muted focus:outline-none focus:ring-2 focus:ring-care-brand/30"
               />
@@ -324,7 +439,8 @@ function TicketDrawerContent({
               </CareButton>
             </div>
             <p className="mt-1.5 text-[0.625rem] text-care-muted">
-              Sends as role <code>agent</code> via{" "}
+              The customer sees this as {AGENT_NAME} from the Flowbase team. Sends as role{" "}
+              <code>agent</code> via{" "}
               <code>POST /api/v1/conversations/{ticket.conversation_id}/messages</code>
             </p>
           </div>

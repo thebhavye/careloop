@@ -34,3 +34,11 @@ class Message(Base):
     )
 
     conversation: Mapped["Conversation"] = relationship(back_populates="messages")
+
+    @property
+    def author_name(self) -> str | None:
+        """Display name of the human agent who wrote this message, if recorded."""
+        if isinstance(self.metadata_json, dict):
+            name = self.metadata_json.get("author_name")
+            return name if isinstance(name, str) and name else None
+        return None

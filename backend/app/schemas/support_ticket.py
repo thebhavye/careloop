@@ -19,6 +19,7 @@ class SupportTicketRead(BaseModel):
     created_at: datetime
     escalation_reason: str | None = None
     conversation_summary: str | None = None
+    handoff_summary: dict | None = None
 
 
 class SupportTicketCreate(BaseModel):

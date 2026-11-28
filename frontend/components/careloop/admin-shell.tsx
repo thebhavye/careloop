@@ -281,15 +281,15 @@ export function AdminShell({ children }: { children: ReactNode }) {
             <p className="flex items-start gap-2 text-[0.6875rem] leading-relaxed text-care-brand-strong sm:text-xs">
               <InfoIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>
-                <span className="font-semibold">Read-only preview.</span>{" "}
-                Customers, conversations, and tickets load from the configured
-                Careloop API. Email and settings screens remain static previews;
-                no changes are saved.
+                <span className="font-semibold">Live demo workspace.</span>{" "}
+                Customers, conversations, tickets, and lifecycle emails come from
+                the Careloop API. Agent replies and ticket status changes are saved
+                and reach the customer&apos;s chat. Settings is a local preview.
               </span>
             </p>
             <div className="flex shrink-0 items-center gap-2 pl-5 sm:pl-0">
               <span className="text-[0.625rem] text-care-brand-strong/70">
-                No records are modified
+                Demo data only
               </span>
             </div>
           </div>

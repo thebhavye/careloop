@@ -124,10 +124,11 @@ export const careloopApi = {
     role: "customer" | "assistant" | "agent" | "system",
     content: string,
     signal?: AbortSignal,
+    authorName?: string,
   ) =>
     postJson<ConversationMessageResponse>(
       `/api/v1/conversations/${conversationId}/messages`,
-      { role, content },
+      authorName ? { role, content, author_name: authorName } : { role, content },
       signal,
     ),
 

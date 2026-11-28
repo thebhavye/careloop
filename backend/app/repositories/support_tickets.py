@@ -35,6 +35,7 @@ def create_support_ticket(
     priority: str,
     escalation_reason: str | None = None,
     conversation_summary: str | None = None,
+    handoff_summary: dict | None = None,
     commit: bool = True,
 ) -> SupportTicket:
     """Persist a support ticket after the API validates its references."""
@@ -45,6 +46,7 @@ def create_support_ticket(
         priority=priority,
         escalation_reason=escalation_reason,
         conversation_summary=conversation_summary,
+        handoff_summary=handoff_summary,
     )
     db.add(ticket)
     if commit:

@@ -118,27 +118,66 @@ One open AI escalation ticket per conversation is enforced by a partial unique
 index (`WHERE escalation_reason IS NOT NULL AND status IN ('open', 'in_progress', 'waiting')`),
 so a noisy customer cannot flood the queue.
 
-The ticket stores two fields set at escalation time:
-- `escalation_reason` — machine-readable label (`explicit_human_request`, etc.)
-- `conversation_summary` — a deterministic first-150-words excerpt of the
-  conversation, generated without a model call, so it always works even when the
-  LLM is down.
+The ticket stores, at escalation time:
+- `escalation_reason`: a machine-readable label (`explicit_human_request`, etc.)
+- `handoff_summary`: a structured brief (JSON) with the headline, mood and the
+  words that set it, what the AI already tried and with which sources, the
+  latest message, a reason-specific next step, and a suggested opening line.
+- `conversation_summary`: the same brief as plain text, for older clients.
+
+The brief is built without a model call. It always exists, even when the LLM is
+down, it adds no latency or tokens to the escalation, and it cannot omit a
+failed attempt because a model chose to. The trade-off is that it quotes
+rather than paraphrases. An LLM-written one-line summary could sit on top later,
+with this one as the fallback.
 
 ---
 
-## Human handoff screen
+## Human handoff: one chat, two sides
 
-The brief requires that the human agent sees the transcript and summary so the
-customer never has to repeat themselves. The `/admin/tickets` drawer:
+Escalation alone would leave the customer talking to a bot that has already
+given up. So when an escalation ticket is open, the conversation **belongs to a
+person**:
 
-1. Fetches `GET /api/v1/tickets/{id}` — escalation reason + summary
-2. Fetches `GET /api/v1/conversations/{id}` — full message history
-3. Renders colour-coded bubbles: Customer (blue), AI (grey border), Agent (green)
-4. Agent reply box → `POST /api/v1/conversations/{id}/messages` with `role: agent`
-5. Status buttons → `PATCH /api/v1/tickets/{id}` — updates in-page without reload
+```
+customer message ──► POST /answer ──► load_context
+                                          │ open escalation ticket?
+                               yes ◄──────┴──────► no: normal RAG pipeline
+                                │
+                         handoff_relay: store message, answer = null,
+                         return handoff state (bot stays quiet)
 
-No page reload is needed at any point. The customer's context is visible before
-the agent types a word.
+agent reply ──► POST /conversations/{id}/messages (role agent, author_name)
+                 first reply: system "Sam joined" + ticket open → in_progress
+
+customer chat ──► GET /conversations/{id}/updates?after_id=N   (every 4 s)
+                 agent/system messages + {status, agent_joined, agent_name}
+
+PATCH /tickets/{id} status=resolved ──► system "Sam marked this resolved"
+                 next customer message goes to the assistant again
+```
+
+Decisions:
+
+- **Relay as a graph branch, not a separate endpoint.** The widget keeps one
+  send path, and idempotency keys work the same in both modes.
+- **Polling, not WebSockets.** A 4-second poll runs only while a person owns
+  the chat (plus once on load). It is stateless behind any proxy and needs no
+  extra infrastructure. At around 1,000 concurrent handoffs that is about 250
+  cheap indexed reads a second; past that, move to SSE.
+- **The cursor is the message ID**, not a timestamp. SQLite and Postgres store
+  timestamps at different precision; IDs are monotonic in both.
+- **Agent replies carry the ticket ID in metadata**, so "has an agent joined
+  *this* handoff" is exact even when a conversation escalates twice.
+- **Failure counting resets at each resolution**, so a chat handed back to the
+  assistant doesn't re-escalate on failures from before the handoff.
+- **`/updates` checks `customer_id` ownership** and answers 404 on a mismatch.
+  That stops casual ID probing, but it is not authentication (see below).
+
+In the drawer, the agent sees the brief first, then the live transcript, then
+a reply box prefilled by **Use as opening**. Their first reply claims the
+ticket. The customer is never asked to repeat anything because the agent
+starts out knowing more than the customer has typed in the last minute.
 
 ---
 
@@ -175,9 +214,10 @@ LangGraph nodes that call Ollama are tested with `unittest.mock.patch` so the
 suite passes offline. The email engine tests use a fixed `now` parameter to
 verify day-2, day-5, and 14-day rules deterministically without sleeping.
 
-**53 tests** cover: knowledge retrieval, support workflow nodes, email engine
+**62 tests** cover: knowledge retrieval, support workflow nodes, email engine
 trigger logic and deduplication, conversation/ticket CRUD, and the PATCH ticket
-endpoint including partial updates and 404 handling.
+endpoint including partial updates and 404 handling, and the full human
+handoff loop (escalate, relay, agent joins, poll, resolve, assistant resumes).
 
 ---
 

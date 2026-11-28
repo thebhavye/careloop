@@ -33,7 +33,7 @@ export interface Conversation {
   updated_at: string;
 }
 
-export type MessageRole = "customer" | "agent" | "system";
+export type MessageRole = "customer" | "assistant" | "agent" | "system";
 
 export interface ConversationMessage {
   id: number;
@@ -41,6 +41,7 @@ export interface ConversationMessage {
   role: MessageRole;
   content: string;
   created_at: string;
+  author_name?: string | null;
 }
 
 export type TicketStatus = "open" | "in_progress" | "waiting" | "resolved";
@@ -54,8 +55,37 @@ export interface SupportTicket {
   status: TicketStatus;
   priority: TicketPriority;
   created_at: string;
-  escalation_reason: string | null;
-  conversation_summary: string | null;
+  escalation_reason?: string | null;
+  conversation_summary?: string | null;
+  handoff_summary?: HandoffSummary | null;
+}
+
+/** Structured brief built by app/services/support/handoff.py at escalation time. */
+export interface HandoffSummary {
+  version: number;
+  headline: string;
+  reason: string;
+  reason_label: string;
+  priority: string;
+  customer: {
+    name: string;
+    email: string;
+    status: string;
+    last_active_at: string | null;
+  };
+  topic: string;
+  latest_message: string;
+  attempts: Array<{
+    question: string;
+    outcome: string;
+    outcome_label: string;
+    sources: string[];
+  }>;
+  unresolved_count: number;
+  mood: { label: "calm" | "frustrated" | "urgent"; signals: string[] };
+  next_step: string;
+  suggested_opening: string;
+  message_count: number;
 }
 
 export interface ConversationDetail {

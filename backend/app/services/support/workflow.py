@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from pathlib import PurePosixPath
 from typing import Any, Callable, TypedDict
 
@@ -13,12 +12,14 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import Conversation, Customer, Message
+from app.models import Conversation, Customer, Message, SupportTicket
 from app.repositories import conversations as conversations_repo
 from app.repositories import support_tickets as tickets_repo
 from app.services.knowledge.embeddings import EmbeddingProvider
 from app.services.knowledge.retrieval import RetrievedChunk, retrieve
+from app.services.support import handoff as handoff_service
 from app.services.support.llm import ChatCompletionProvider, ChatMessage, get_chat_provider
+from app.services.support.signals import ACCOUNT_ACTION, FRUSTRATION, HUMAN_REQUEST, URGENT_TERMS
 
 logger = logging.getLogger(__name__)
 
@@ -32,29 +33,17 @@ RETRIEVAL_UNAVAILABLE_RESPONSE = (
 LLM_UNAVAILABLE_RESPONSE = (
     "I couldn't generate a reliable answer just now. Please try again shortly."
 )
-ESCALATION_ACKNOWLEDGEMENT = "I opened a support ticket for a teammate to review this."
+ESCALATION_ACKNOWLEDGEMENT = (
+    "I've passed this to a person on the Flowbase team, along with our whole "
+    "conversation, so you won't need to repeat anything. Keep typing here if you "
+    "think of more; it goes straight to them."
+)
 ESCALATION_DUPLICATE_ACKNOWLEDGEMENT = (
     "This conversation already has an open support ticket for a teammate to review."
 )
 FAILURE_STATUSES = {"insufficient_knowledge", "retrieval_unavailable", "llm_unavailable"}
 HISTORY_MESSAGE_CHAR_LIMIT = 1200
 HISTORY_TOTAL_CHAR_LIMIT = 6000
-
-HUMAN_REQUEST = re.compile(
-    r"\b(human|real person|support agent|talk to (?:someone|a person)|speak to (?:someone|a person)|representative)\b",
-    re.IGNORECASE,
-)
-FRUSTRATION = re.compile(
-    r"\b(furious|angry|frustrated|fed up|unacceptable|ridiculous|useless|not helping|waste of time)\b",
-    re.IGNORECASE,
-)
-URGENT_TERMS = re.compile(r"\b(security|fraud|compromised|stolen|urgent|chargeback)\b", re.IGNORECASE)
-ACCOUNT_ACTION = re.compile(
-    r"\b(?:my|our)\s+(?:account|subscription|invoice|payment|billing|workspace|password|data|plan|renewal|seat|profile|login|organization)\b|"
-    r"\b(?:cancel|refund|delete|change)\b.{0,45}\b(?:my|our)\b",
-    re.IGNORECASE,
-)
-
 
 class SupportState(TypedDict, total=False):
     db: Session
@@ -82,6 +71,8 @@ class SupportState(TypedDict, total=False):
     escalation_reason: str | None
     escalation_priority: str | None
     ticket_id: int | None
+    active_ticket: SupportTicket | None
+    handoff: dict[str, Any] | None
 
 
 def receive_query_node(state: SupportState) -> dict[str, Any]:
@@ -109,19 +100,67 @@ def load_context_node(state: SupportState) -> dict[str, Any]:
     history = conversations_repo.load_recent_messages(
         db, conversation.id, limit=settings.conversation_history_limit
     )
-    prior_failure_count = sum(
-        1
-        for message in history
-        if message.role == "assistant"
-        and isinstance(message.metadata_json, dict)
-        and message.metadata_json.get("answer_status") in FAILURE_STATUSES
-    )
+    # Count failed answers since the last time a person resolved this chat, so a
+    # handed-back conversation starts fresh instead of re-escalating at once.
+    prior_failure_count = 0
+    for message in history:
+        metadata = message.metadata_json if isinstance(message.metadata_json, dict) else {}
+        if message.role == "system" and metadata.get("event") == "handoff_resolved":
+            prior_failure_count = 0
+        elif message.role == "assistant" and metadata.get("answer_status") in FAILURE_STATUSES:
+            prior_failure_count += 1
     return {
         "customer": customer,
         "conversation": conversation,
         "conversation_id": conversation.id,
         "history": history,
         "prior_failure_count": prior_failure_count,
+        "active_ticket": tickets_repo.get_open_escalation_ticket(db, conversation.id),
+        "handoff": None,
+    }
+
+
+def route_handoff(state: SupportState) -> str:
+    """While a person owns the conversation, the assistant stays out of it."""
+    return "relay" if state.get("active_ticket") is not None else "continue"
+
+
+def handoff_relay_node(state: SupportState) -> dict[str, Any]:
+    """Store the customer's message for the human agent; no AI answer is generated."""
+    db = state["db"]
+    request_key = state.get("request_key")
+    if request_key and conversations_repo.get_messages_by_request_key(db, request_key):
+        raise FileExistsError("Idempotency key was already used")
+    conversation = state["conversation"]
+    ticket = state["active_ticket"]
+    db.add(
+        Message(
+            conversation_id=conversation.id,
+            role="customer",
+            content=state["question"],
+            request_key=request_key,
+            metadata_json={"handoff": True, "ticket_id": ticket.id},
+        )
+    )
+    # A customer reply means the ticket is no longer waiting on them.
+    if ticket.status == "waiting":
+        ticket.status = "in_progress"
+    db.execute(update(Conversation).where(Conversation.id == conversation.id).values(updated_at=func.now()))
+    db.execute(update(Customer).where(Customer.id == conversation.customer_id).values(last_active_at=func.now()))
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    logger.info("support_message_relayed", extra={"conversation_id": conversation.id, "ticket_id": ticket.id})
+    return {
+        "answer": None,
+        "answer_status": "relayed",
+        "sources": [],
+        "escalate": False,
+        "escalation_reason": None,
+        "ticket_id": ticket.id,
+        "handoff": handoff_service.handoff_state(db, ticket),
     }
 
 
@@ -281,14 +320,14 @@ def _needs_sensitive_escalation(question: str) -> bool:
     return bool(ACCOUNT_ACTION.search(question))
 
 
-def _conversation_summary(state: SupportState) -> str:
-    lines = []
-    recent = state.get("history", [])[-6:]
-    for message in recent:
-        speaker = "Customer" if message.role == "customer" else "Assistant"
-        lines.append(f"{speaker}: {message.content[:240]}")
-    lines.append(f"Customer: {state['question'][:240]}")
-    return "\n".join(lines)[-1200:]
+def _handoff_summary(state: SupportState) -> dict[str, Any]:
+    return handoff_service.build_handoff_summary(
+        customer=state["customer"],
+        history=state.get("history", []),
+        question=state["question"],
+        reason=state["escalation_reason"] or "explicit_human_request",
+        priority=state["escalation_priority"] or "high",
+    )
 
 
 def decide_escalation_node(state: SupportState) -> dict[str, Any]:
@@ -325,6 +364,7 @@ def create_escalation_ticket_node(state: SupportState) -> dict[str, Any]:
     ticket = tickets_repo.get_open_escalation_ticket(db, conversation.id)
     created = ticket is None
     if ticket is None:
+        summary = _handoff_summary(state)
         try:
             with db.begin_nested():
                 ticket = tickets_repo.create_support_ticket(
@@ -334,7 +374,8 @@ def create_escalation_ticket_node(state: SupportState) -> dict[str, Any]:
                     status="open",
                     priority=state["escalation_priority"] or "high",
                     escalation_reason=state["escalation_reason"],
-                    conversation_summary=_conversation_summary(state),
+                    conversation_summary=handoff_service.format_summary_text(summary),
+                    handoff_summary=summary,
                     commit=False,
                 )
         except IntegrityError:
@@ -350,6 +391,7 @@ def create_escalation_ticket_node(state: SupportState) -> dict[str, Any]:
         "answer": answer,
         "answer_status": "escalated",
         "sources": [],
+        "handoff": handoff_service.handoff_state(db, ticket),
     }
 
 
@@ -420,7 +462,13 @@ def build_support_graph():
     graph.add_node("persist_messages", _persist_conversation_node)
     graph.add_edge(START, "receive_query")
     graph.add_edge("receive_query", "load_context")
-    graph.add_edge("load_context", "retrieve_documents")
+    graph.add_node("handoff_relay", handoff_relay_node)
+    graph.add_conditional_edges(
+        "load_context",
+        route_handoff,
+        {"relay": "handoff_relay", "continue": "retrieve_documents"},
+    )
+    graph.add_edge("handoff_relay", END)
     graph.add_edge("retrieve_documents", "evaluate_relevance")
     graph.add_conditional_edges(
         "evaluate_relevance",
@@ -463,7 +511,12 @@ def resolve_idempotent_answer(
         return None
     customer_message = existing.get("customer")
     assistant_message = existing.get("assistant")
-    if customer_message is None or assistant_message is None:
+    if customer_message is None:
+        raise FileExistsError("An answer with this idempotency key is still processing")
+    relayed = isinstance(customer_message.metadata_json, dict) and bool(
+        customer_message.metadata_json.get("handoff")
+    )
+    if assistant_message is None and not relayed:
         raise FileExistsError("An answer with this idempotency key is still processing")
     conversation = db.get(Conversation, customer_message.conversation_id)
     if conversation is None or conversation.customer_id != customer_id:
@@ -472,13 +525,16 @@ def resolve_idempotent_answer(
         raise ValueError("Idempotency key was already used for a different question")
     if conversation_id is not None and conversation.id != conversation_id:
         raise ValueError("Idempotency key belongs to a different conversation")
-    metadata = assistant_message.metadata_json or {}
+    metadata = (assistant_message.metadata_json if assistant_message is not None else None) or {}
+    ticket_id = customer_message.metadata_json.get("ticket_id") if relayed else metadata.get("ticket_id")
+    ticket = db.get(SupportTicket, ticket_id) if ticket_id else None
     return {
-        "answer": assistant_message.content,
+        "answer": assistant_message.content if assistant_message is not None else None,
         "conversation_id": conversation.id,
         "sources": metadata.get("sources", []),
         "escalate": bool(metadata.get("escalate", False)),
         "escalation_reason": metadata.get("escalation_reason"),
+        "handoff": handoff_service.handoff_state(db, ticket),
     }
 
 
@@ -524,6 +580,7 @@ def answer_question(
                 "sources",
                 "escalate",
                 "escalation_reason",
+                "handoff",
             )
         }
     except IntegrityError:
